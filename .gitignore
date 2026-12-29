@@ -1,0 +1,15 @@
+# Godot 4 editor/import cache
+.godot/
+
+# Exported builds (Windows .exe и Android .apk лежат в GitHub Releases)
+build/
+
+# Исходники саундтрека (FL Studio проекты и стемы, ~1.1 ГБ; в игре используются assets/audio/*)
+music/
+
+# Прочее
+*.tmp
+*.log
+*.idsig
+Thumbs.db
+.DS_Store
