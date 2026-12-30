@@ -220,7 +220,7 @@ const TOOLS := [
 	},
 	{
 		"id": "physicsgun", "name": "ФИЗ-ПУШКА",
-		"desc": "Синяя пушка-манипулятор в духе Garry's Mod. Зажми ЛКМ на предмете (мебель, обломок, ящик, бак) — он притянется и повиснет перед тобой; веди мышью, чтобы переносить его. Наведёшь луч на стену, пол или крышу — вырвет кусок кладки и превратит его в тяжёлый обломок. Отпусти ЛКМ — бросить (обломок раскалывается при ударе), ПКМ — заморозить или разморозить предмет на месте.",
+		"desc": "Синяя пушка-манипулятор в духе Garry's Mod. Зажми ЛКМ на предмете (мебель, обломок, ящик, бак) или на машине — он притянется и повиснет перед тобой; веди мышью, чтобы переносить его (машина висит на луче и плавно следует за прицелом). Наведёшь луч на стену, пол или крышу — вырвет кусок кладки и превратит его в тяжёлый обломок. Отпусти ЛКМ — бросить (обломок раскалывается при ударе, машина падает на землю), ПКМ — заморозить или разморозить на месте.",
 		"price": 2200, "peak": 1000, "upgrade": [900, 1800], "max_level": 3,
 		"perk": "Дальность захвата и скорость переноса +10% за уровень", "tag": "ПЕРЕМЕЩЕНИЕ ПРЕДМЕТОВ",
 	},
@@ -333,6 +333,12 @@ var daily_stars := 0
 var daily_best_payout := 0
 var seen_scenes: Array = []
 var achievements: Dictionary = {}
+# Скины инструментов: полученные (кроме стартовых — они есть всегда), надетые (tool → skin_id) и статистика для условий.
+var owned_skins: Array[String] = []
+var equipped_skins: Dictionary = {}
+var skin_stats: Dictionary = {"voxels_destroyed": 0, "donations_total": 0, "full_destroy": 0, "fast_time": {}}
+var daily_login_date := ""
+var secret_codes_used: Array = []
 var settings: Dictionary = DEFAULT_SETTINGS.duplicate(true)
 
 
@@ -380,6 +386,11 @@ static func fresh_story() -> ProfileData:
 	p.contract_results = {}
 	p.seen_scenes = []
 	p.achievements = {}
+	p.owned_skins = []
+	p.equipped_skins = {}
+	p.skin_stats = {"voxels_destroyed": 0, "donations_total": 0, "full_destroy": 0, "fast_time": {}}
+	p.daily_login_date = ""
+	p.secret_codes_used = []
 	p.settings = DEFAULT_SETTINGS.duplicate(true)
 	return p
 
@@ -434,6 +445,11 @@ func to_dict() -> Dictionary:
 		"daily_best_payout": daily_best_payout,
 		"seen_scenes": seen_scenes.duplicate(),
 		"achievements": achievements.duplicate(true),
+		"owned_skins": Array(owned_skins),
+		"equipped_skins": equipped_skins.duplicate(true),
+		"skin_stats": skin_stats.duplicate(true),
+		"daily_login_date": daily_login_date,
+		"secret_codes_used": secret_codes_used.duplicate(),
 		"settings": settings.duplicate(true),
 		"save_version": SAVE_VERSION,
 	}
@@ -596,6 +612,46 @@ func from_dict(d: Dictionary) -> void:
 				else:
 					clean_bindings[bk].erase("b")
 	settings["bindings"] = clean_bindings
+	# --- Скины: полученные, надетые, статистика условий (старые сохранения получают пустые значения).
+	owned_skins = []
+	var osk = d.get("owned_skins", [])
+	if osk is Array:
+		for sid_any in osk:
+			var sk_id := str(sid_any)
+			if ToolSkins.is_valid(sk_id) and not ToolSkins.is_starter(sk_id) and not owned_skins.has(sk_id):
+				owned_skins.append(sk_id)
+	equipped_skins = {}
+	var esk = d.get("equipped_skins", {})
+	if esk is Dictionary:
+		for tid_any in esk.keys():
+			var tid_sk := str(tid_any)
+			var sk2 := str(esk[tid_any])
+			if ToolSkins.is_valid(sk2) and str(ToolSkins.skin(sk2).get("tool", "")) == tid_sk and owns_skin(sk2):
+				if sk2 != ToolSkins.starter_id(tid_sk):
+					equipped_skins[tid_sk] = sk2
+	skin_stats = {"voxels_destroyed": 0, "donations_total": 0, "full_destroy": 0, "fast_time": {}}
+	var sst = d.get("skin_stats", {})
+	if sst is Dictionary:
+		skin_stats["voxels_destroyed"] = maxi(0, int(sst.get("voxels_destroyed", 0)))
+		skin_stats["donations_total"] = maxi(0, int(sst.get("donations_total", 0)))
+		skin_stats["full_destroy"] = maxi(0, int(sst.get("full_destroy", 0)))
+		var ft_in = sst.get("fast_time", {})
+		if ft_in is Dictionary:
+			var ft_out: Dictionary = {}
+			for fm in ft_in.keys():
+				var fmid := str(fm)
+				var fsec := float(ft_in[fm])
+				if fsec > 0.0:
+					ft_out[fmid] = fsec
+			skin_stats["fast_time"] = ft_out
+	daily_login_date = str(d.get("daily_login_date", ""))
+	secret_codes_used = []
+	var scu = d.get("secret_codes_used", [])
+	if scu is Array:
+		for code_any in scu:
+			var cstr := str(code_any).to_upper()
+			if ToolSkins.CODES.has(cstr) and not secret_codes_used.has(cstr):
+				secret_codes_used.append(cstr)
 	ensure_loadout_valid()
 
 
@@ -1029,3 +1085,168 @@ func ensure_loadout_valid() -> void:
 func record_peak(v: int) -> void:
 	if v > peak_online:
 		peak_online = v
+
+
+# ====================================================================== СКИНЫ ИНСТРУМЕНТОВ
+
+## Владеет ли игрок скином (стартовая классика есть всегда, остальные — из owned_skins).
+func owns_skin(skin_id: String) -> bool:
+	if not ToolSkins.is_valid(skin_id):
+		return false
+	if ToolSkins.is_starter(skin_id):
+		return true
+	return owned_skins.has(skin_id)
+
+
+## Выдать скин (если ещё не получен). Возвращает true, если скин новый.
+func grant_skin(skin_id: String) -> bool:
+	if not ToolSkins.is_valid(skin_id) or owns_skin(skin_id):
+		return false
+	owned_skins.append(skin_id)
+	return true
+
+
+## Надетый скин инструмента (недоступный или чужой заменяется классикой).
+func equipped_skin(tool_id: String) -> String:
+	var sid := str(equipped_skins.get(tool_id, ""))
+	if sid != "" and owns_skin(sid) and str(ToolSkins.skin(sid).get("tool", "")) == tool_id:
+		return sid
+	return ToolSkins.starter_id(tool_id)
+
+
+## Надеть полученный скин на его инструмент.
+func equip_skin(skin_id: String) -> bool:
+	if not owns_skin(skin_id):
+		return false
+	var sd := ToolSkins.skin(skin_id)
+	var tool_id := str(sd.get("tool", ""))
+	if tool_id == "" or not _is_tool_id(tool_id):
+		return false
+	if skin_id == ToolSkins.starter_id(tool_id):
+		equipped_skins.erase(tool_id)
+	else:
+		equipped_skins[tool_id] = skin_id
+	return true
+
+
+## Все надетые скины: {tool_id: skin_id} (для ToolView/игрока).
+func active_skins() -> Dictionary:
+	var out: Dictionary = {}
+	for tid in all_tool_ids():
+		out[tid] = equipped_skin(tid)
+	return out
+
+
+## Можно ли купить редкий скин (нужен купленный инструмент и достаточно денег).
+func can_buy_skin(skin_id: String) -> bool:
+	if owns_skin(skin_id):
+		return false
+	var sd := ToolSkins.skin(skin_id)
+	if sd.is_empty():
+		return false
+	var u: Dictionary = sd.get("unlock", {})
+	if str(u.get("kind", "")) != "money":
+		return false
+	if not is_tool_owned(str(sd.get("tool", ""))):
+		return false
+	return money >= int(u.get("price", 0))
+
+
+## Покупка редкого скина за игровую валюту.
+func buy_skin(skin_id: String) -> bool:
+	if not can_buy_skin(skin_id):
+		return false
+	var u: Dictionary = ToolSkins.skin(skin_id).get("unlock", {})
+	money -= int(u.get("price", 0))
+	owned_skins.append(skin_id)
+	return true
+
+
+## Обычный «праздничный» скин за просмотр рекламы (или полученный за ежедневный вход).
+func grant_ad_skin(skin_id: String) -> bool:
+	var sd := ToolSkins.skin(skin_id)
+	if sd.is_empty() or str(sd.get("unlock", {}).get("kind", "")) != "ad":
+		return false
+	return grant_skin(skin_id)
+
+
+## Ввод секретного кода: возвращает id выданного скина или "" (код не найден / уже использован).
+func redeem_skin_code(raw: String) -> String:
+	var code := ToolSkins.normalize_code(raw)
+	if code == "" or not ToolSkins.CODES.has(code):
+		return ""
+	var sid := str(ToolSkins.CODES[code])
+	if owns_skin(sid):
+		return ""
+	owned_skins.append(sid)
+	if not secret_codes_used.has(code):
+		secret_codes_used.append(code)
+	return sid
+
+
+## Ежедневный вход: случайный ещё не полученный обычный «праздничный» скин любого инструмента;
+## если все такие скины уже собраны — $150. Пустой словарь, если сегодня награда уже получена.
+func claim_daily_login() -> Dictionary:
+	var today := today_string()
+	if daily_login_date == today:
+		return {}
+	daily_login_date = today
+	var pool: Array = []
+	for s in ToolSkins.all_skins():
+		if str(s.get("kind", "")) == "festive" and not owned_skins.has(str(s["id"])):
+			pool.append(str(s["id"]))
+	if not pool.is_empty():
+		pool.sort()
+		var pick := str(pool[posmod(hash(today), pool.size())])
+		owned_skins.append(pick)
+		return {"type": "skin", "skin": pick}
+	money += 150
+	return {"type": "money", "amount": 150}
+
+
+## Проверка всех скинов, открывающихся по условиям (эпические/легендарные за заказы, достижения,
+## сюжет, 0% разрушения, пик онлайна, время). Возвращает id только что полученных скинов.
+func check_skin_unlocks() -> Array:
+	var gained: Array = []
+	for s in ToolSkins.all_skins():
+		var sid := str(s["id"])
+		if owns_skin(sid):
+			continue
+		var u: Dictionary = s.get("unlock", {})
+		var kind := str(u.get("kind", ""))
+		if kind == "cond" and ToolSkins.cond_met(self, str(u.get("cond", ""))):
+			owned_skins.append(sid)
+			gained.append(sid)
+		elif kind == "money":
+			var alt: Dictionary = u.get("alt", {})
+			if not alt.is_empty() and str(alt.get("kind", "")) == "cond" and ToolSkins.cond_met(self, str(alt.get("cond", ""))):
+				owned_skins.append(sid)
+				gained.append(sid)
+	return gained
+
+
+# --- Статистика для условий скинов ---
+
+func skin_stat(key: String, default_val = 0):
+	return skin_stats.get(key, default_val)
+
+
+func add_skin_stat(key: String, amount: int) -> void:
+	skin_stats[key] = maxi(0, int(skin_stats.get(key, 0)) + amount)
+
+
+## Лучшее (минимальное) время закрытия контракта на карте — для условия «быстрее 2 минут».
+func record_fast_time(map_id: String, seconds: float) -> void:
+	if seconds <= 0.0 or map_id == "":
+		return
+	var ft: Dictionary = skin_stats.get("fast_time", {})
+	if not (ft is Dictionary):
+		ft = {}
+	var prev := float(ft.get(map_id, 0.0))
+	if prev <= 0.0 or seconds < prev:
+		ft[map_id] = snappedf(seconds, 0.1)
+	skin_stats["fast_time"] = ft
+
+
+func mark_full_destroy() -> void:
+	skin_stats["full_destroy"] = maxi(1, int(skin_stats.get("full_destroy", 0)))

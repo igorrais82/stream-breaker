@@ -66,6 +66,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton:
 		if (event as InputEventJoypadButton).pressed:
 			_set_using(true)
+			if _handle_pad_text_field(event as InputEventJoypadButton):
+				return
 			if _handle_pad_tab_button(event as InputEventJoypadButton):
 				return
 			_handle_pad_option_nav(event as InputEventJoypadButton)
@@ -88,11 +90,24 @@ func _input(event: InputEvent) -> void:
 			_release_focus_kbm()
 
 
+## Поле ввода текста (LineEdit/TextEdit и т. п.): с него нельзя снимать фокус при нажатии клавиш,
+## иначе ввод секретного кода/ника обрывается на первом же символе.
+func _is_text_input(c: Control) -> bool:
+	if c == null:
+		return false
+	if c is LineEdit or c is TextEdit:
+		return true
+	return c.has_meta("pad_text_input") and bool(c.get_meta("pad_text_input"))
+
+
 func _release_focus_kbm() -> void:
 	if _popup_open():
 		return
 	var vp := get_viewport()
-	if vp != null and vp.gui_get_focus_owner() != null:
+	if vp == null:
+		return
+	var fo := vp.gui_get_focus_owner()
+	if fo != null and not _is_text_input(fo):
 		vp.gui_release_focus()
 
 
@@ -123,10 +138,13 @@ func _set_using(v: bool) -> void:
 		return
 	using_gamepad = v
 	if not v:
-		# Мышь/клавиатура: снимаем фокус с кнопок, чтобы не оставалась рамка геймпада.
+		# Мышь/клавиатура: снимаем фокус с кнопок, чтобы не оставалась рамка геймпада
+		# (но не с поля ввода текста — иначе в нём нельзя набрать код).
 		var vp := get_viewport()
-		if vp != null and vp.gui_get_focus_owner() != null:
-			vp.gui_release_focus()
+		if vp != null:
+			var fo := vp.gui_get_focus_owner()
+			if fo != null and not _is_text_input(fo):
+				vp.gui_release_focus()
 	_apply_cursor()
 	device_changed.emit(using_gamepad)
 	_refresh_legend()
@@ -577,6 +595,32 @@ func _refresh_legend() -> void:
 	if _legend_panel.visible != want:
 		_legend_panel.visible = want
 	_legend_visible = want
+
+
+## Геймпад на поле ввода текста: A открывает экранную клавиатуру (у поля должна быть мета
+## pad_accept_method с именем метода главного узла — например, "_open_shop_keyboard" для кода скина).
+## Вызывается из _input до обработки GUI, потому что LineEdit сам по себе не реагирует на A.
+func _handle_pad_text_field(jb: InputEventJoypadButton) -> bool:
+	if not ui_mode or _popup_open():
+		return false
+	if jb.button_index != JOY_BUTTON_A:
+		return false
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	var fo := vp.gui_get_focus_owner()
+	if fo == null or not (fo is LineEdit):
+		return false
+	var le := fo as LineEdit
+	if not le.has_meta("pad_accept_method"):
+		return false
+	var main := get_tree().get_first_node_in_group("sb_main")
+	var m := str(le.get_meta("pad_accept_method"))
+	if main == null or m == "" or not main.has_method(m):
+		return false
+	vp.set_input_as_handled()
+	main.call(m)
+	return true
 
 
 ## Временно скрыть легенду (например, в момент просмотра записанного момента).

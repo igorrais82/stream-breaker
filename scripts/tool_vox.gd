@@ -100,6 +100,9 @@ var cell := 0.03
 var origin := Vector3.ZERO
 var seed_i := 1
 var solid: Dictionary = {}
+## Перекраска материалов скином: {индекс материала: [color, metallic, roughness, specular, emission, energy]}.
+## Если пусто — используются заводские MAT_DEF.
+var mat_override: Dictionary = {}
 
 
 func _init(p_cell: float = 0.03, p_seed: int = 1, p_origin: Vector3 = Vector3.ZERO) -> void:
@@ -299,7 +302,7 @@ func build(parent: Node3D, node_name: String = "Vox") -> Dictionary:
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		var m := StandardMaterial3D.new()
-		var md: Array = MAT_DEF[mid]
+		var md: Array = mat_override.get(mid, MAT_DEF[mid])
 		m.albedo_color = Color.WHITE
 		m.vertex_color_use_as_albedo = true
 		m.vertex_color_is_srgb = true

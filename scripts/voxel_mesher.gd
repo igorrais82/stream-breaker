@@ -21,6 +21,14 @@ const FV := [Vector3(0, 0, 1), Vector3(0, 0, -1), Vector3(0, 0, -1), Vector3(0, 
 const FN_I := [1, -1, 324, -324, 18, -18]
 const FU_I := [324, 324, 1, 1, 1, -1]
 const FV_I := [18, -18, -18, 18, 324, 324]
+# VXAO: таблица уровней воксельного AO по трём соседям (side1*4 + side2*2 + corner) — без ветвлений.
+const AO_LUT := [1.0, 0.8, 0.8, 0.58, 0.8, 0.58, 0.34, 0.34]
+# Готовые векторы нормалей и смещения углов грани в метрах (FO, FO+FU, FO+FU+FV, FO+FV, умноженные на CELL).
+const FN_V := [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, -1, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]
+const FP0 := [Vector3(0.125, 0.0, 0.0), Vector3(0.0, 0.0, 0.125), Vector3(0.0, 0.125, 0.125), Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.0, 0.125), Vector3(0.125, 0.0, 0.0)]
+const FP1 := [Vector3(0.125, 0.125, 0.0), Vector3(0.0, 0.125, 0.125), Vector3(0.125, 0.125, 0.125), Vector3(0.125, 0.0, 0.0), Vector3(0.125, 0.0, 0.125), Vector3(0.0, 0.0, 0.0)]
+const FP2 := [Vector3(0.125, 0.125, 0.125), Vector3(0.0, 0.125, 0.0), Vector3(0.125, 0.125, 0.0), Vector3(0.125, 0.0, 0.125), Vector3(0.125, 0.125, 0.125), Vector3(0.0, 0.125, 0.0)]
+const FP3 := [Vector3(0.125, 0.0, 0.125), Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.125, 0.0), Vector3(0.0, 0.0, 0.125), Vector3(0.0, 0.125, 0.125), Vector3(0.125, 0.125, 0.0)]
 
 
 class Surf:
@@ -217,45 +225,51 @@ static func _ao(lookup: Dictionary, cell: Vector3i, n: Vector3i, du: Vector3i, d
 
 ## Быстрый меш чанка 16×16×16.
 ## mat_arr: 4096 байт (x + 16*z + 256*y), occ: 5832 байта занятости с рамкой 1 (x + 18*z + 324*y).
-static func build_chunk(mat_arr: PackedByteArray, occ: PackedByteArray, origin: Vector3) -> Dictionary:
+static func build_chunk(mat_arr: PackedByteArray, occ: PackedByteArray, origin: Vector3, base_cols: PackedColorArray = PackedColorArray()) -> Dictionary:
 	var opaque := Surf.new()
 	var glass := Surf.new()
 	var cols := PackedVector3Array()
 	var ox := int(origin.x)
 	var oy := int(origin.y)
 	var oz := int(origin.z)
-
+	if base_cols.size() != CHUNK * CHUNK * CHUNK:
+		base_cols.resize(CHUNK * CHUNK * CHUNK)
+		base_cols.fill(Color(0, 0, 0, 0))
+	# Цвета вокселей запекаются один раз на чанк (кеш base_cols): при пересборке после удара
+	# пересчитывается только занятость и воксельное AO, без тяжёлого процедурного _cell_base_col.
 	for y in CHUNK:
 		for z in CHUNK:
 			var inner_base := z * CHUNK + y * CHUNK * CHUNK
+			var occ_yz := OCC * ((z + 1) + OCC * (y + 1))
 			for x in CHUNK:
-				var mat: int = mat_arr[x + inner_base]
+				var cidx := x + inner_base
+				var mat: int = mat_arr[cidx]
 				if mat == 0:
 					continue
-				var base_occ: int = (x + 1) + OCC * ((z + 1) + OCC * (y + 1))
-				# Полностью скрытые воксели (со всех 6 сторон занято) не дают граней — не тратим время на их цвет.
+				var base_occ: int = (x + 1) + occ_yz
+				# Отсечение невидимого: полностью скрытый воксель (со всех 6 сторон занято) не даёт граней
+				# и не тратит время на цвет и AO.
 				if occ[base_occ + 1] != 0 and occ[base_occ - 1] != 0 and occ[base_occ + OCC] != 0 and occ[base_occ - OCC] != 0 and occ[base_occ + OCC * OCC] != 0 and occ[base_occ - OCC * OCC] != 0:
 					continue
-				var cell := Vector3i(ox + x, oy + y, oz + z)
-				var cc := _cell_base_col(cell, mat)
+				var cc: Color = base_cols[cidx]
+				if cc.a < 0.5:
+					cc = _cell_base_col(Vector3i(ox + x, oy + y, oz + z), mat)
+					base_cols[cidx] = cc
 				var br := cc.r
 				var bg := cc.g
 				var bb := cc.b
 				var is_glass := mat == VoxelMaterials.Mat.GLASS
-				# Вершины локальны относительно чанка (origin используется только для шума и global-координат).
-				var base := Vector3(x, y, z)
-
+				# Вершины локальны относительно чанка: готовые смещения углов в метрах (без лишних Vector3-операций).
+				var bpos := Vector3(x, y, z) * CELL
 				for f in 6:
 					var q: int = base_occ + int(FN_I[f])
 					if occ[q] != 0:
 						continue
-					var fu: Vector3 = FU[f]
-					var fv: Vector3 = FV[f]
-					var o: Vector3 = FO[f]
-					var p0 := (base + o) * CELL
-					var p1 := (base + o + fu) * CELL
-					var p2 := (base + o + fu + fv) * CELL
-					var p3 := (base + o + fv) * CELL
+					var nrm: Vector3 = FN_V[f]
+					var p0: Vector3 = bpos + (FP0[f] as Vector3)
+					var p1: Vector3 = bpos + (FP1[f] as Vector3)
+					var p2: Vector3 = bpos + (FP2[f] as Vector3)
+					var p3: Vector3 = bpos + (FP3[f] as Vector3)
 					cols.append(p0)
 					cols.append(p1)
 					cols.append(p2)
@@ -265,36 +279,21 @@ static func build_chunk(mat_arr: PackedByteArray, occ: PackedByteArray, origin: 
 
 					if is_glass:
 						var w := Color(1, 1, 1, 1)
-						glass.add_quad(p0, p1, p2, p3, Vector3(FN[f]), w, w, w, w)
+						glass.add_quad(p0, p1, p2, p3, nrm, w, w, w, w)
 						continue
 
+					# VXAO: 3 соседа на угол, уровень берётся из таблицы AO_LUT (значения как у прежнего AO_LEVELS).
 					var tu: int = FU_I[f]
 					var tv: int = FV_I[f]
-					var mtu := occ[q - tu] != 0
-					var ptu := occ[q + tu] != 0
-					var mtv := occ[q - tv] != 0
-					var ptv := occ[q + tv] != 0
-					var a0: float
-					if mtu and mtv:
-						a0 = AO_LEVELS[0]
-					else:
-						a0 = AO_LEVELS[3 - int(mtu) - int(mtv) - int(occ[q - tu - tv] != 0)]
-					var a1: float
-					if ptu and mtv:
-						a1 = AO_LEVELS[0]
-					else:
-						a1 = AO_LEVELS[3 - int(ptu) - int(mtv) - int(occ[q + tu - tv] != 0)]
-					var a2: float
-					if ptu and ptv:
-						a2 = AO_LEVELS[0]
-					else:
-						a2 = AO_LEVELS[3 - int(ptu) - int(ptv) - int(occ[q + tu + tv] != 0)]
-					var a3: float
-					if mtu and ptv:
-						a3 = AO_LEVELS[0]
-					else:
-						a3 = AO_LEVELS[3 - int(mtu) - int(ptv) - int(occ[q - tu + tv] != 0)]
-					opaque.add_quad(p0, p1, p2, p3, Vector3(FN[f]),
+					var o0: int = 4 if occ[q - tu] != 0 else 0
+					var p0i: int = 4 if occ[q + tu] != 0 else 0
+					var o1: int = 2 if occ[q - tv] != 0 else 0
+					var p1i: int = 2 if occ[q + tv] != 0 else 0
+					var a0: float = AO_LUT[o0 + o1 + (1 if occ[q - tu - tv] != 0 else 0)]
+					var a1: float = AO_LUT[p0i + o1 + (1 if occ[q + tu - tv] != 0 else 0)]
+					var a2: float = AO_LUT[p0i + p1i + (1 if occ[q + tu + tv] != 0 else 0)]
+					var a3: float = AO_LUT[o0 + p1i + (1 if occ[q - tu + tv] != 0 else 0)]
+					opaque.add_quad(p0, p1, p2, p3, nrm,
 						Color(br * a0, bg * a0, bb * a0, 1.0),
 						Color(br * a1, bg * a1, bb * a1, 1.0),
 						Color(br * a2, bg * a2, bb * a2, 1.0),
@@ -304,6 +303,7 @@ static func build_chunk(mat_arr: PackedByteArray, occ: PackedByteArray, origin: 
 		"opaque": opaque.make_mesh() if not opaque.is_empty() else null,
 		"glass": glass.make_mesh() if not glass.is_empty() else null,
 		"faces": cols,
+		"base_cols": base_cols,
 	}
 
 

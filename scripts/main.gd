@@ -232,6 +232,28 @@ var _shop_btn_buy: Button
 var _shop_btn_upgrade: Button
 var _shop_btn_inventory: Button
 var _shop_btn_streamer: Button
+# Вкладка «СКИНЫ»: карточки скинов выбранного инструмента, поле секретного кода, кнопка действия.
+var _shop_tab_skins_btn: Button
+var _shop_skins_page: VBoxContainer
+var _shop_skin_tool_label: Label
+var _shop_skin_cards: Array = []
+var _shop_skin_card_nodes: Array = []
+var _shop_code_edit: LineEdit
+var _shop_code_btn: Button
+var _shop_skin_prev_btn: Button
+var _shop_skin_next_btn: Button
+var _skin_focus_ready := false
+var _shop_keys_root: Control
+var _shop_key_display: Label
+var _shop_key_buttons: Array = []
+var _shop_code_buffer := ""
+var _shop_skin_msg: Label
+var _shop_btn_skin_main: Button
+var _shop_sel_skin := ""
+var _skin_msg_text := ""
+var _skin_msg_color := UITheme.YELLOW
+var _ad_skin_pending := ""
+var _ad_reward_label: Label
 var _hub_cam_pos := Vector3.ZERO
 var _hub_look := Vector3.ZERO
 
@@ -435,6 +457,7 @@ func _ready() -> void:
 	# автотесты стартуют сразу с хаба (или с пролога/обучения в соответствующих режимах).
 	if _autotest_mode == "":
 		_show_landing()
+		call_deferred("_check_daily_login")
 	else:
 		_load_world(profile.selected_map)
 		var story_flow := _autotest_mode == "story" or _autotest_mode == "prologue" or _autotest_mode == "tutorial" or _autotest_mode == "tutorial2"
@@ -487,6 +510,46 @@ func _bank_stream_earnings() -> void:
 		return
 	profile.record_peak(int(round(stream.peak_viewers)))
 	_save_profile()
+
+
+## Проверяет условия получения скинов (заказы, достижения, сюжет, 0% карты, пик онлайна, время)
+## и выдаёт новые. announce — показать всплывающее сообщение о новом скине.
+func _grant_skin_unlocks(announce: bool) -> Array:
+	if profile == null:
+		return []
+	var gained: Array = profile.check_skin_unlocks()
+	if gained.is_empty():
+		return []
+	if announce and _autotest_mode == "":
+		var nm := ""
+		for g in gained:
+			var gs: Dictionary = ToolSkins.skin(str(g))
+			nm += ("  " if nm != "" else "") + "«%s» (%s)" % [str(gs.get("name", "")), str(ToolSkins.rarity(int(gs.get("rarity", 0)))["name"])]
+		_show_system_toast("НОВЫЙ СКИН: " + nm, UITheme.CYAN)
+	for g2 in gained:
+		Diagnostics.log_event("SKIN_UNLOCK id=%s" % str(g2))
+	if shop_root != null and shop_root.visible:
+		_refresh_shop()
+	return gained
+
+
+## Ежедневный вход (один раз в день, при обычном запуске): случайный обычный скин или $150, если все собраны.
+func _check_daily_login() -> void:
+	if profile == null:
+		return
+	var res: Dictionary = profile.claim_daily_login()
+	if res.is_empty():
+		return
+	if str(res.get("type", "")) == "skin":
+		var sd: Dictionary = ToolSkins.skin(str(res["skin"]))
+		_show_system_toast("ЕЖЕДНЕВНЫЙ ВХОД: СКИН «%s» ДЛЯ «%s»" % [str(sd.get("name", "")), ProfileData.tool_name(str(sd.get("tool", "")))], UITheme.CYAN)
+		Diagnostics.log_event("DAILY_LOGIN skin=%s" % str(res["skin"]))
+	else:
+		_show_system_toast("ЕЖЕДНЕВНЫЙ ВХОД: +$%d" % int(res.get("amount", 150)), UITheme.YELLOW)
+		Diagnostics.log_event("DAILY_LOGIN money=%d" % int(res.get("amount", 150)))
+	_grant_skin_unlocks(false)
+	_save_profile()
+	_refresh_hub()
 
 
 func _current_progress_pct() -> float:
@@ -569,6 +632,23 @@ func _finalize_stream(reason: String) -> Dictionary:
 		profile.record_peak(peak)
 		if reason != "aborted":
 			res["new_achievements"] = Achievements.check(profile)
+			# Статистика для условий скинов: донаты за эфир, лучшее время контракта, полное разрушение карты.
+			profile.add_skin_stat("donations_total", int(round(stream.total_donated)))
+			if int(res.get("stars", 0)) > 0:
+				profile.record_fast_time(world.map_id, stream.elapsed)
+			if prog >= 99.5 or (world.target_voxel() != null and world.target_voxel().is_fully_destroyed()):
+				profile.mark_full_destroy()
+			var gain_sk: Array = profile.check_skin_unlocks()
+			res["new_skins"] = gain_sk
+			if not gain_sk.is_empty():
+				var nm := ""
+				for g in gain_sk:
+					var gs: Dictionary = ToolSkins.skin(str(g))
+					nm += ("  " if nm != "" else "") + "«%s» (%s)" % [str(gs.get("name", "")), str(ToolSkins.rarity(int(gs.get("rarity", 0)))["name"])]
+				_show_system_toast("НОВЫЙ СКИН ЗА ДОСТИЖЕНИЕ: " + nm, UITheme.CYAN)
+				if not _sandbox_mode:
+					for g2 in gain_sk:
+						Diagnostics.log_event("SKIN_UNLOCK id=%s reason=contract" % str(g2))
 	# Первый успех на «Первом эфире» и в офисе VibeStream открывает сюжетную радиосцену.
 	res["pending_scene"] = ""
 	if not _sandbox_mode and reason != "aborted" and int(res.get("stars", 0)) > 0 and not _daily_mode:
@@ -1015,6 +1095,7 @@ func _show_menu(mode: String = "") -> void:
 	_refresh_menu_cards()
 	_refresh_hub()
 	_update_menu_camera(0.0, true)
+	_grant_skin_unlocks(true)
 
 
 ## Видимость и подписи элементов хаба в зависимости от режима (сюжет / песочница).
@@ -1264,6 +1345,7 @@ func _start_round(mode: String = "contract") -> void:
 		for tid in all_ids:
 			sandbox_levels[str(tid)] = 3
 		player.apply_loadout(all_ids, ProfileData.BUILDER_CFG, sandbox_levels)
+		player.apply_skins(profile.active_skins())
 		hud.unbind()
 		hud.visible = false
 		if sandbox_ui != null:
@@ -1289,6 +1371,7 @@ func _start_round(mode: String = "contract") -> void:
 		var loadout: Array = Array(profile.loadout)
 		var scfg := profile.owned_streamer_cfg()
 		player.apply_loadout(loadout, scfg, profile.tool_levels)
+		player.apply_skins(profile.active_skins())
 		hud.set_loadout(loadout)
 		player.set_controls(true)
 		player.tool_view.select_slot(0)
@@ -1917,11 +2000,14 @@ func _begin_ad() -> void:
 			stream.toast_requested.emit("ЛИМИТ РЕКЛАМЫ НА СТРИМ ИСЧЕРПАН (%d)" % Monetization.REWARD_AD_MAX_PER_STREAM, Color("#ff8a8a"))
 		return
 	state = State.AD
+	_ad_skin_pending = ""
 	get_tree().paused = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if player != null:
 		player.set_controls(false)
 	hud.visible = false
+	if _ad_reward_label != null:
+		_ad_reward_label.text = "НАГРАДА: +$%d К ВЫПЛАТЕ КОНТРАКТА (ДО %d РАЗ ЗА СТРИМ)" % [Monetization.REWARD_AD_BONUS, Monetization.REWARD_AD_MAX_PER_STREAM]
 	ad_root.visible = true
 	_ad_total = Monetization.REWARD_AD_DURATION
 	_ad_time_left = _ad_total
@@ -1943,8 +2029,28 @@ func _process_ad(delta: float) -> void:
 
 func _finish_ad() -> void:
 	Monetization.finish_rewarded_ad()
-	_ads_this_stream += 1
 	ad_root.visible = false
+	if _ad_skin_pending != "":
+		# Реклама из магазина скинов: выдаём обычный «праздничный» скин и надеваем его.
+		var sid := _ad_skin_pending
+		_ad_skin_pending = ""
+		get_tree().paused = false
+		state = State.MENU
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		var sd: Dictionary = ToolSkins.skin(sid)
+		if not sd.is_empty() and profile.grant_ad_skin(sid):
+			profile.equip_skin(sid)
+			_grant_skin_unlocks(false)
+			_save_profile()
+			_shop_sel_tool = str(sd.get("tool", _shop_sel_tool))
+			_shop_sel_skin = sid
+			_skin_msg("РЕКЛАМА ПРОСМОТРЕНА: СКИН «%s» ПОЛУЧЕН И НАДЕТ!" % str(sd["name"]), UITheme.CYAN)
+			_show_system_toast("РЕКЛАМА ПРОСМОТРЕНА: СКИН «%s» ПОЛУЧЕН!" % str(sd["name"]), UITheme.CYAN)
+			Sfx.play("coin", -3.0, 1.0, 0.05, 0.05)
+		_refresh_shop()
+		_refresh_hub()
+		return
+	_ads_this_stream += 1
 	get_tree().paused = false
 	state = State.PLAYING
 	hud.visible = true
@@ -2162,7 +2268,13 @@ func pad_tab_step(dir: int) -> bool:
 		_settings_set_tab(order[idx])
 		return true
 	if shop_root != null and shop_root.visible:
-		_shop_set_tab("streamers" if _shop_tab == "tools" else "tools")
+		if _shop_keys_root != null and _shop_keys_root.visible:
+			return false
+		var sorder := ["tools", "streamers", "skins"]
+		var sidx := sorder.find(_shop_tab)
+		if sidx < 0:
+			sidx = 0
+		_shop_set_tab(str(sorder[posmod(sidx + dir, sorder.size())]))
 		return true
 	if _leaderboard_root != null and _leaderboard_root.visible:
 		var lorder := ["records", "achievements", "radio"]
@@ -2210,7 +2322,9 @@ func _cancel_step() -> void:
 	elif state == State.TUTORIAL:
 		_finish_tutorial()
 	elif state == State.MENU:
-		if briefing_root != null and briefing_root.visible:
+		if _shop_keys_root != null and _shop_keys_root.visible:
+			_close_shop_keyboard()
+		elif briefing_root != null and briefing_root.visible:
 			_close_briefing()
 		elif upgrades_root != null and upgrades_root.visible:
 			_close_upgrades()
@@ -3357,6 +3471,9 @@ func _build_shop() -> void:
 	_shop_tab_streamers_btn = UITheme.make_button("СТРИМЕРЫ", 11, UITheme.PINK, 20, 9)
 	_shop_tab_streamers_btn.pressed.connect(func() -> void: _shop_set_tab("streamers"))
 	tabs.add_child(_shop_tab_streamers_btn)
+	_shop_tab_skins_btn = UITheme.make_button("СКИНЫ", 11, UITheme.CYAN, 20, 9)
+	_shop_tab_skins_btn.pressed.connect(func() -> void: _shop_set_tab("skins"))
+	tabs.add_child(_shop_tab_skins_btn)
 	var sp2 := Control.new()
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tabs.add_child(sp2)
@@ -3427,6 +3544,103 @@ func _build_shop() -> void:
 	note_s2.custom_minimum_size = Vector2(380, 0)
 	_shop_streamers_page.add_child(note_s2)
 
+	# --- Страница «СКИНЫ»: выбор инструмента стрелками, 5 карточек скинов, поле секретного кода
+	_shop_skins_page = VBoxContainer.new()
+	_shop_skins_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_shop_skins_page.add_theme_constant_override("separation", 6)
+	_shop_skins_page.visible = false
+	left.add_child(_shop_skins_page)
+	var trow := HBoxContainer.new()
+	trow.add_theme_constant_override("separation", 6)
+	_shop_skins_page.add_child(trow)
+	var prev_t := UITheme.make_button("◀", 10, Color(0.45, 0.58, 0.8), 10, 6)
+	prev_t.name = "SkinToolPrev"
+	prev_t.custom_minimum_size = Vector2(44, 38)
+	prev_t.pressed.connect(func() -> void: _skin_step_tool(-1, prev_t))
+	trow.add_child(prev_t)
+	_shop_skin_prev_btn = prev_t
+	_shop_skin_tool_label = UITheme.label("КУВАЛДА", 10, UITheme.WHITE, 2)
+	_shop_skin_tool_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shop_skin_tool_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_shop_skin_tool_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_shop_skin_tool_label.clip_text = true
+	trow.add_child(_shop_skin_tool_label)
+	var next_t := UITheme.make_button("▶", 10, Color(0.45, 0.58, 0.8), 10, 6)
+	next_t.name = "SkinToolNext"
+	next_t.custom_minimum_size = Vector2(44, 38)
+	next_t.pressed.connect(func() -> void: _skin_step_tool(1, next_t))
+	trow.add_child(next_t)
+	_shop_skin_next_btn = next_t
+	_shop_skin_cards.clear()
+	_shop_skin_card_nodes.clear()
+	for i in 5:
+		var idx := i
+		var cb := Button.new()
+		cb.name = "SkinCard%d" % i
+		cb.custom_minimum_size = Vector2(384, 50)
+		cb.focus_mode = Control.FOCUS_ALL
+		cb.pressed.connect(func() -> void: _shop_pick_skin_index(idx))
+		_shop_skins_page.add_child(cb)
+		var hb := HBoxContainer.new()
+		hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		hb.offset_left = 12.0
+		hb.offset_right = -10.0
+		hb.offset_top = 4.0
+		hb.offset_bottom = -4.0
+		hb.add_theme_constant_override("separation", 9)
+		cb.add_child(hb)
+		var stripe := ColorRect.new()
+		stripe.custom_minimum_size = Vector2(6, 0)
+		stripe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hb.add_child(stripe)
+		var vb := VBoxContainer.new()
+		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		vb.add_theme_constant_override("separation", -2)
+		hb.add_child(vb)
+		var n1 := UITheme.label("", 9, UITheme.WHITE, 0)
+		n1.name = "SkinName"
+		n1.clip_text = true
+		vb.add_child(n1)
+		var n2 := UITheme.label("", 7, UITheme.MUTED, 0)
+		n2.name = "SkinSub"
+		n2.clip_text = true
+		vb.add_child(n2)
+		_shop_skin_cards.append(cb)
+		_shop_skin_card_nodes.append({"btn": cb, "stripe": stripe, "name": n1, "sub": n2})
+	_shop_skin_msg = UITheme.label("", 8, UITheme.YELLOW, 0)
+	_shop_skin_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_shop_skin_msg.custom_minimum_size = Vector2(380, 0)
+	_shop_skins_page.add_child(_shop_skin_msg)
+	var crow := HBoxContainer.new()
+	crow.add_theme_constant_override("separation", 6)
+	_shop_skins_page.add_child(crow)
+	_shop_code_edit = LineEdit.new()
+	_shop_code_edit.name = "SkinCodeEdit"
+	_shop_code_edit.placeholder_text = "СЕКРЕТНЫЙ КОД"
+	_shop_code_edit.max_length = 24
+	_shop_code_edit.custom_minimum_size = Vector2(240, 38)
+	_shop_code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_shop_code_edit.add_theme_font_override("font", UITheme.body_font())
+	_shop_code_edit.add_theme_font_size_override("font_size", UITheme.fs(9))
+	_shop_code_edit.add_theme_color_override("font_color", UITheme.WHITE)
+	_shop_code_edit.add_theme_color_override("font_placeholder_color", Color(0.55, 0.62, 0.76))
+	_shop_code_edit.add_theme_color_override("caret_color", UITheme.CYAN)
+	_shop_code_edit.add_theme_stylebox_override("normal", UITheme.style(Color(0.03, 0.04, 0.08, 0.96), Color(0.55, 0.72, 1.0, 0.4), 2, 0, 0, 10, 6, 10, 6, 3))
+	_shop_code_edit.add_theme_stylebox_override("focus", UITheme.style(Color(0.035, 0.05, 0.1, 0.98), UITheme.CYAN, 2, 0, 0, 10, 6, 10, 6, 3))
+	_shop_code_edit.focus_mode = Control.FOCUS_ALL
+	_shop_code_edit.set_meta("pad_accept_method", "_open_shop_keyboard")
+	_shop_code_edit.tooltip_text = "Введи код с клавиатуры или нажми A на геймпаде — откроется экранная клавиатура"
+	_shop_code_edit.text_submitted.connect(func(_t: String) -> void: _shop_redeem_code())
+	_shop_code_edit.gui_input.connect(_on_code_edit_gui_input)
+	crow.add_child(_shop_code_edit)
+	_shop_code_btn = UITheme.make_button("ВВЕСТИ КОД", 9, UITheme.YELLOW, 10, 6)
+	_shop_code_btn.name = "SkinCodeButton"
+	_shop_code_btn.custom_minimum_size = Vector2(130, 38)
+	_shop_code_btn.pressed.connect(_on_code_btn_pressed)
+	crow.add_child(_shop_code_btn)
+
 	var right := VBoxContainer.new()
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right.add_theme_constant_override("separation", 8)
@@ -3488,12 +3702,94 @@ func _build_shop() -> void:
 	_shop_btn_streamer.custom_minimum_size = Vector2(380, 46)
 	_shop_btn_streamer.pressed.connect(_shop_on_streamer_pressed)
 	btns.add_child(_shop_btn_streamer)
+	_shop_btn_skin_main = UITheme.make_button("ВЫБРАТЬ", 10, Color(0.32, 0.9, 0.52), 10, 12)
+	_shop_btn_skin_main.custom_minimum_size = Vector2(420, 46)
+	_shop_btn_skin_main.pressed.connect(_shop_on_skin_main_pressed)
+	_shop_btn_skin_main.visible = false
+	btns.add_child(_shop_btn_skin_main)
+	_build_shop_keyboard()
+
+
+## Экранная клавиатура для секретного кода скина (геймпад и сенсорный экран): A–Z, 0–9,
+## «СТЕРЕТЬ», «ОЧИСТИТЬ», «ОК · ВВЕСТИ», «ОТМЕНА». Открывается по A на поле кода или кнопке «ВВЕСТИ КОД».
+func _build_shop_keyboard() -> void:
+	_shop_keys_root = Control.new()
+	_shop_keys_root.name = "SkinCodeKeyboard"
+	_shop_keys_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_add_full_rect(ui_root, _shop_keys_root)
+	_shop_keys_root.visible = false
+	_add_full_rect(_shop_keys_root, _scrim(0.72, true))
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_add_full_rect(_shop_keys_root, center)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", UITheme.outline_style(Color(0.04, 0.055, 0.1, 0.985), UITheme.CYAN, 3))
+	center.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	panel.add_child(v)
+	var title := UITheme.label("СЕКРЕТНЫЙ КОД · ЭКРАННАЯ КЛАВИАТУРА", 11, UITheme.CYAN, 3)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+	_shop_key_display = UITheme.label("_ _ _", 18, Color(0.55, 0.62, 0.74), 3)
+	_shop_key_display.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shop_key_display.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_shop_key_display.custom_minimum_size = Vector2(660, 42)
+	v.add_child(_shop_key_display)
+	var grid := GridContainer.new()
+	grid.columns = 9
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	v.add_child(grid)
+	_shop_key_buttons.clear()
+	var chars := "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	for i in chars.length():
+		var ch := chars[i]
+		var kb := UITheme.make_button(ch, 10, Color(0.42, 0.56, 0.8), 10, 10)
+		kb.name = "Key" + ch
+		kb.custom_minimum_size = Vector2(68, 46)
+		kb.pressed.connect(func() -> void: _shop_key_press(ch))
+		grid.add_child(kb)
+		_shop_key_buttons.append(kb)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	v.add_child(row)
+	var del_btn := UITheme.make_button("СТЕРЕТЬ", 9, Color(0.95, 0.72, 0.38), 12, 9)
+	del_btn.name = "KeyBackspace"
+	del_btn.custom_minimum_size = Vector2(150, 42)
+	del_btn.pressed.connect(_shop_key_backspace)
+	row.add_child(del_btn)
+	var clr_btn := UITheme.make_button("ОЧИСТИТЬ", 9, Color(0.95, 0.55, 0.45), 12, 9)
+	clr_btn.name = "KeyClear"
+	clr_btn.custom_minimum_size = Vector2(150, 42)
+	clr_btn.pressed.connect(_shop_key_clear)
+	row.add_child(clr_btn)
+	var ok_btn := UITheme.make_button("ОК · ВВЕСТИ", 9, Color(0.32, 0.9, 0.52), 12, 9)
+	ok_btn.name = "KeyOk"
+	ok_btn.custom_minimum_size = Vector2(190, 42)
+	ok_btn.pressed.connect(_shop_key_submit)
+	row.add_child(ok_btn)
+	var cancel_btn := UITheme.make_button("ОТМЕНА", 9, Color(0.6, 0.65, 0.75), 12, 9)
+	cancel_btn.name = "KeyCancel"
+	cancel_btn.custom_minimum_size = Vector2(140, 42)
+	cancel_btn.pressed.connect(_close_shop_keyboard)
+	row.add_child(cancel_btn)
+	var hint := UITheme.label("D-PAD / СТИК — ВЫБОР БУКВЫ · A — НАЖАТЬ · B — ЗАКРЫТЬ. С КЛАВИАТУРЫ КОД МОЖНО ВВЕСТИ ПРЯМО В ПОЛЕ «СЕКРЕТНЫЙ КОД» (РУССКАЯ РАСКЛАДКА ПЕРЕВОДИТСЯ АВТОМАТИЧЕСКИ).", 7, Color(0.66, 0.73, 0.86), 0)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.custom_minimum_size = Vector2(660, 0)
+	v.add_child(hint)
 
 
 func _shop_set_tab(tab: String) -> void:
 	_shop_tab = tab
 	if tab == "streamers":
 		_shop_sel_streamer = profile.selected_streamer
+	elif tab == "skins":
+		_shop_sel_skin = profile.equipped_skin(_shop_sel_tool)
+		_skin_msg_text = ""
+		_shop_preview_key = ""
 	Sfx.play("ui_click")
 	_refresh_shop()
 	_shop_focus_default_tile()
@@ -3521,6 +3817,12 @@ func _shop_pick_streamer(id: String) -> void:
 func _shop_default_tile() -> Control:
 	if _shop_tools_box == null or _shop_streamers_box == null:
 		return null
+	if _shop_tab == "skins":
+		var list := ToolSkins.skins_for_tool(_shop_sel_tool)
+		for i in mini(list.size(), _shop_skin_cards.size()):
+			if str((list[i] as Dictionary).get("id", "")) == _shop_sel_skin:
+				return _shop_skin_cards[i] as Control
+		return _shop_skin_cards[0] as Control if not _shop_skin_cards.is_empty() else null
 	if _shop_tab == "tools":
 		for i in _shop_tools_box.get_child_count():
 			var b: Control = _shop_tools_box.get_child(i)
@@ -3542,6 +3844,9 @@ func _shop_update_pad_defaults() -> void:
 		for ch in (box as Node).get_children():
 			if ch is Control:
 				(ch as Control).set_meta("pad_default_focus", ch == def)
+	for c in _shop_skin_cards:
+		if c is Control:
+			(c as Control).set_meta("pad_default_focus", c == def)
 
 
 ## На геймпаде при открытии/смене вкладки магазина фокус сразу на выбранном товаре.
@@ -3557,7 +3862,7 @@ func _shop_focus_default_tile() -> void:
 func _shop_focus_action() -> void:
 	if not Pad.using_gamepad:
 		return
-	var list: Array = [_shop_btn_streamer] if _shop_tab == "streamers" else [_shop_btn_buy, _shop_btn_upgrade, _shop_btn_inventory]
+	var list: Array = [_shop_btn_streamer] if _shop_tab == "streamers" else ([_shop_btn_skin_main] if _shop_tab == "skins" else [_shop_btn_buy, _shop_btn_upgrade, _shop_btn_inventory])
 	for b in list:
 		var btn := b as Button
 		if btn != null and btn.visible and not btn.disabled:
@@ -3584,14 +3889,21 @@ func _open_shop() -> void:
 		return
 	shop_root.visible = true
 	shop_root.move_to_front()
+	if _shop_keys_root != null:
+		_shop_keys_root.visible = false
 	_shop_sel_streamer = profile.selected_streamer
 	_shop_preview_key = ""
+	if _shop_tab == "skins":
+		_shop_sel_skin = profile.equipped_skin(_shop_sel_tool)
+		_skin_msg_text = ""
 	_refresh_shop()
 	_shop_focus_default_tile()
 	Sfx.play("ui_click")
 
 
 func _close_shop() -> void:
+	if _shop_keys_root != null:
+		_shop_keys_root.visible = false
 	if shop_root != null:
 		shop_root.visible = false
 	_refresh_hub()
@@ -3607,11 +3919,12 @@ func _shop_icon_set(b: Control, state: String, status: String, status_color: Col
 
 
 func _shop_style_tab(tab: String) -> void:
-	for pair in [[_shop_tab_tools_btn, "tools"], [_shop_tab_streamers_btn, "streamers"]]:
+	for pair in [[_shop_tab_tools_btn, "tools", UITheme.YELLOW], [_shop_tab_streamers_btn, "streamers", UITheme.PINK], [_shop_tab_skins_btn, "skins", UITheme.CYAN]]:
 		var b: Button = pair[0]
-		var is_tools: bool = str(pair[1]) == "tools"
+		if b == null:
+			continue
 		var active: bool = str(pair[1]) == tab
-		var accent := UITheme.YELLOW if is_tools else UITheme.PINK
+		var accent: Color = pair[2]
 		UITheme.style_button(b, 11, accent, 20, 9)
 		if active:
 			b.add_theme_stylebox_override("normal", UITheme.style(accent, accent, 2, 0, 0, 20, 9, 20, 9))
@@ -3621,6 +3934,213 @@ func _shop_style_tab(tab: String) -> void:
 		else:
 			b.add_theme_stylebox_override("normal", UITheme.style(Color(0.05, 0.065, 0.12, 0.9), Color(1, 1, 1, 0.3), 2, 0, 0, 20, 9, 20, 9))
 			b.add_theme_color_override("font_color", Color(0.72, 0.78, 0.9))
+
+
+## --- Вкладка «СКИНЫ»: выбор инструмента, карточек скинов, покупка/выбор/реклама/секретный код ---
+
+func _skin_step_tool(dir: int, keep_focus: Button = null) -> void:
+	var ids: Array = ProfileData.all_tool_ids()
+	var idx := ids.find(_shop_sel_tool)
+	if idx < 0:
+		idx = 0
+	idx = posmod(idx + dir, ids.size())
+	_shop_sel_tool = str(ids[idx])
+	_shop_sel_skin = profile.equipped_skin(_shop_sel_tool)
+	_skin_msg_text = ""
+	_shop_preview_key = ""
+	Sfx.play("ui_click")
+	_refresh_shop()
+	var fo: Control = keep_focus if (Pad.using_gamepad and keep_focus != null) else null
+	if fo != null and fo.is_visible_in_tree():
+		fo.grab_focus()
+	else:
+		_shop_focus_default_tile()
+
+
+## --- Экранная клавиатура секретного кода (геймпад / сенсорный экран) ---
+
+func _open_shop_keyboard() -> void:
+	if _shop_keys_root == null or state != State.MENU:
+		return
+	_shop_code_buffer = ""
+	if _shop_code_edit != null and _shop_code_edit.text.strip_edges() != "":
+		_shop_code_buffer = _shop_code_edit.text.strip_edges().to_upper().substr(0, 20)
+	_shop_keys_root.visible = true
+	_shop_keys_root.move_to_front()
+	_update_shop_key_display()
+	if not _shop_key_buttons.is_empty():
+		(_shop_key_buttons[0] as Button).grab_focus()
+	Sfx.play("ui_click")
+
+
+func _close_shop_keyboard() -> void:
+	if _shop_keys_root == null or not _shop_keys_root.visible:
+		return
+	_shop_keys_root.visible = false
+	Sfx.play("ui_click")
+	if Pad.using_gamepad and _shop_code_btn != null and is_instance_valid(_shop_code_btn) and _shop_code_btn.is_visible_in_tree():
+		_shop_code_btn.grab_focus()
+
+
+func _update_shop_key_display() -> void:
+	if _shop_key_display == null:
+		return
+	if _shop_code_buffer == "":
+		_shop_key_display.text = "_ _ _"
+		_shop_key_display.add_theme_color_override("font_color", Color(0.55, 0.62, 0.74))
+	else:
+		_shop_key_display.text = _shop_code_buffer + "_"
+		_shop_key_display.add_theme_color_override("font_color", UITheme.YELLOW)
+
+
+func _shop_key_press(ch: String) -> void:
+	if _shop_code_buffer.length() >= 20:
+		return
+	_shop_code_buffer += ch
+	_update_shop_key_display()
+	Sfx.play("ui_click", -6.0, 1.0 + 0.03 * float(_shop_code_buffer.length()), 0.03, 0.02)
+
+
+func _shop_key_backspace() -> void:
+	if _shop_code_buffer != "":
+		_shop_code_buffer = _shop_code_buffer.substr(0, _shop_code_buffer.length() - 1)
+	_update_shop_key_display()
+	Sfx.play("ui_click")
+
+
+func _shop_key_clear() -> void:
+	_shop_code_buffer = ""
+	_update_shop_key_display()
+	Sfx.play("ui_click")
+
+
+func _shop_key_submit() -> void:
+	var txt := _shop_code_buffer
+	_close_shop_keyboard()
+	if _shop_code_edit != null:
+		_shop_code_edit.text = txt
+	_shop_redeem_code()
+
+
+func _on_code_btn_pressed() -> void:
+	# С клавиатуры/мыши: если в поле уже что-то набрано — проверяем код; если пусто — открываем экранную клавиатуру.
+	if _shop_code_edit != null and _shop_code_edit.text.strip_edges() != "":
+		_shop_redeem_code()
+		return
+	_open_shop_keyboard()
+
+
+func _on_code_edit_gui_input(event: InputEvent) -> void:
+	if event is InputEventJoypadButton:
+		var jb := event as InputEventJoypadButton
+		if jb.pressed and jb.button_index == JOY_BUTTON_A:
+			if _shop_code_edit != null:
+				_shop_code_edit.accept_event()
+			_open_shop_keyboard()
+	elif event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo and (ke.keycode == KEY_ENTER or ke.keycode == KEY_KP_ENTER):
+			if _shop_code_edit != null:
+				_shop_code_edit.accept_event()
+			_shop_redeem_code()
+
+
+func _shop_pick_skin_index(i: int) -> void:
+	var list := ToolSkins.skins_for_tool(_shop_sel_tool)
+	if i < 0 or i >= list.size():
+		return
+	_shop_sel_skin = str((list[i] as Dictionary).get("id", ""))
+	Sfx.play("ui_click")
+	_refresh_shop()
+	_shop_focus_action()
+
+
+func _skin_msg(text: String, color: Color) -> void:
+	_skin_msg_text = text
+	_skin_msg_color = color
+	if _shop_skin_msg != null:
+		_shop_skin_msg.text = text
+		_shop_skin_msg.add_theme_color_override("font_color", color)
+
+
+func _shop_on_skin_main_pressed() -> void:
+	if profile == null:
+		return
+	var sid := _shop_sel_skin
+	var sd := ToolSkins.skin(sid)
+	if sd.is_empty():
+		return
+	var tool_id := str(sd.get("tool", ""))
+	var info: Dictionary = ToolSkins.unlock_info(profile, sd)
+	match str(info.get("action", "")):
+		"equip":
+			if profile.equip_skin(sid):
+				Sfx.play("equip", -4.0, 1.05, 0.05, 0.05)
+				_skin_msg("СКИН «%s» НАДЕТ НА «%s»" % [str(sd["name"]), ProfileData.tool_name(tool_id)], Color(0.62, 0.95, 0.72))
+				_after_shop_change()
+		"buy":
+			if profile.buy_skin(sid):
+				profile.equip_skin(sid)
+				Sfx.play("coin", -3.0, 1.0, 0.05, 0.05)
+				_skin_msg("КУПЛЕНО И НАДЕТО: «%s» · −$%s" % [str(sd["name"]), ToolSkins.fmt_money(int(info.get("price", 0)))], Color(0.62, 0.95, 0.72))
+				_after_shop_change()
+		"ad":
+			_begin_skin_ad(sid)
+
+
+## Секретный код легендарного скина (поле ввода в магазине скинов).
+func _shop_redeem_code() -> void:
+	if profile == null or _shop_code_edit == null:
+		return
+	var typed := _shop_code_edit.text.strip_edges().to_upper()
+	_shop_code_edit.text = ""
+	if typed == "":
+		return
+	# Код можно набрать в русской раскладке (ЕРЩК → THOR): normalize_code переводит буквы ЙЦУКЕН в QWERTY.
+	var code := ToolSkins.normalize_code(typed)
+	if not ToolSkins.CODES.has(code):
+		_skin_msg("КОД «%s» НЕ НАЙДЕН" % typed, Color(1.0, 0.55, 0.55))
+		Sfx.play("task_fail", -8.0, 1.2, 0.03, 0.1)
+		return
+	var sid := str(ToolSkins.CODES[code])
+	if profile.owns_skin(sid):
+		_skin_msg("КОД «%s» УЖЕ АКТИВИРОВАН — СКИН В КОЛЛЕКЦИИ" % code, UITheme.YELLOW)
+		return
+	var got: String = profile.redeem_skin_code(code)
+	if got == "":
+		return
+	profile.equip_skin(got)
+	_grant_skin_unlocks(false)
+	_save_profile()
+	_shop_sel_tool = str(ToolSkins.skin(got).get("tool", _shop_sel_tool))
+	_shop_sel_skin = got
+	_shop_preview_key = ""
+	_skin_msg("КОД ПРИНЯТ: ЛЕГЕНДАРНЫЙ СКИН «%s» ПОЛУЧЕН И НАДЕТ!" % str(ToolSkins.skin(got).get("name", "")), UITheme.YELLOW)
+	_show_system_toast("СЕКРЕТНЫЙ КОД: ЛЕГЕНДАРНЫЙ СКИН «%s»!" % str(ToolSkins.skin(got).get("name", "")), UITheme.YELLOW)
+	Sfx.play("coin", -2.0, 0.8, 0.06, 0.06)
+	_refresh_shop()
+	_refresh_hub()
+
+
+## Реклама за обычный скин: запускается из магазина скинов (в меню), награда выдаётся в _finish_ad().
+func _begin_skin_ad(skin_id: String) -> void:
+	if state != State.MENU or profile == null or ad_root == null:
+		return
+	var sd := ToolSkins.skin(skin_id)
+	if sd.is_empty() or str(sd.get("unlock", {}).get("kind", "")) != "ad" or profile.owns_skin(skin_id):
+		return
+	_ad_skin_pending = skin_id
+	state = State.AD
+	if _ad_reward_label != null:
+		_ad_reward_label.text = "НАГРАДА: ОБЫЧНЫЙ СКИН «%s» ДЛЯ «%s»" % [str(sd["name"]), ProfileData.tool_name(str(sd.get("tool", "")))]
+	ad_root.visible = true
+	ad_root.move_to_front()
+	_ad_total = Monetization.REWARD_AD_DURATION
+	_ad_time_left = _ad_total
+	_ad_bar.set_value(0.0)
+	_ad_time_label.text = "ОСТАЛОСЬ %.1fс" % _ad_time_left
+	Monetization.begin_rewarded_ad()
+	Sfx.play("ui_click")
 
 
 func _set_shop_btn(b: Button, text: String, enabled: bool, disabled_font: Color = Color(0.6, 0.65, 0.73, 0.7)) -> void:
@@ -3713,6 +4233,9 @@ func _refresh_shop() -> void:
 	_shop_style_tab(_shop_tab)
 	_shop_tools_page.visible = _shop_tab == "tools"
 	_shop_streamers_page.visible = _shop_tab == "streamers"
+	_shop_skins_page.visible = _shop_tab == "skins"
+	if _shop_tab == "skins":
+		_refresh_shop_skin_cards()
 	# ---- иконки инструментов
 	for i in _shop_tools_box.get_child_count():
 		var b: Control = _shop_tools_box.get_child(i)
@@ -3781,6 +4304,112 @@ func _refresh_shop() -> void:
 		_shop_icon_set(sb, sst, sstatus, scol, _shop_tab == "streamers" and _shop_sel_streamer == sid)
 	_shop_update_detail()
 	_shop_update_pad_defaults()
+
+
+## Явные соседи фокуса для вкладки «СКИНЫ» (навигация с геймпада по D-pad):
+## стрелки инструмента ↔ карточки скинов ↔ поле кода и кнопка «ВВЕСТИ КОД» ↔ кнопка действия.
+func _ensure_shop_skin_focus() -> void:
+	if _skin_focus_ready or _shop_code_edit == null or _shop_code_btn == null or _shop_btn_skin_main == null:
+		return
+	if _shop_skin_prev_btn == null or _shop_skin_next_btn == null or _shop_skin_cards.size() < 3:
+		return
+	if not _shop_code_edit.is_inside_tree() or not _shop_btn_skin_main.is_inside_tree() or not _shop_skin_prev_btn.is_inside_tree():
+		return
+	_skin_focus_ready = true
+	var last_i := _shop_skin_cards.size() - 1
+	_link_focus(_shop_skin_prev_btn, "right", _shop_skin_next_btn)
+	_link_focus(_shop_skin_prev_btn, "bottom", _shop_skin_cards[0])
+	_link_focus(_shop_skin_next_btn, "left", _shop_skin_prev_btn)
+	_link_focus(_shop_skin_next_btn, "bottom", _shop_skin_cards[0])
+	for i in _shop_skin_cards.size():
+		var card: Control = _shop_skin_cards[i]
+		_link_focus(card, "top", _shop_skin_next_btn if i == 0 else _shop_skin_cards[i - 1])
+		_link_focus(card, "bottom", _shop_skin_cards[i + 1] if i < last_i else _shop_code_edit)
+	_link_focus(_shop_code_edit, "top", _shop_skin_cards[last_i])
+	_link_focus(_shop_code_edit, "right", _shop_code_btn)
+	_link_focus(_shop_code_edit, "bottom", _shop_btn_skin_main)
+	_link_focus(_shop_code_btn, "left", _shop_code_edit)
+	_link_focus(_shop_code_btn, "top", _shop_skin_cards[last_i - 1])
+	_link_focus(_shop_code_btn, "bottom", _shop_btn_skin_main)
+	_link_focus(_shop_btn_skin_main, "top", _shop_code_btn)
+	_link_focus(_shop_btn_skin_main, "left", _shop_skin_cards[last_i])
+
+
+func _link_focus(from: Control, side: String, to: Control) -> void:
+	if from == null or to == null:
+		return
+	var sd := SIDE_TOP
+	match side:
+		"right": sd = SIDE_RIGHT
+		"bottom": sd = SIDE_BOTTOM
+		"left": sd = SIDE_LEFT
+	from.set_focus_neighbor(sd, from.get_path_to(to))
+
+
+## Карточки скинов выбранного инструмента (вкладка «СКИНЫ»): название, редкость и статус получения.
+func _refresh_shop_skin_cards() -> void:
+	if profile == null or _shop_skin_tool_label == null:
+		return
+	_ensure_shop_skin_focus()
+	var ids: Array = ProfileData.all_tool_ids()
+	if not ids.has(_shop_sel_tool):
+		_shop_sel_tool = str(ids[0])
+	_shop_skin_tool_label.text = "%s  (%d/%d)" % [ProfileData.tool_name(_shop_sel_tool), ids.find(_shop_sel_tool) + 1, ids.size()]
+	var list := ToolSkins.skins_for_tool(_shop_sel_tool)
+	var owned_tool: bool = profile.is_tool_owned(_shop_sel_tool)
+	for i in _shop_skin_card_nodes.size():
+		var nd: Dictionary = _shop_skin_card_nodes[i]
+		var btn: Button = nd["btn"]
+		var stripe: ColorRect = nd["stripe"]
+		var nl: Label = nd["name"]
+		var sl: Label = nd["sub"]
+		if i >= list.size():
+			btn.visible = false
+			continue
+		btn.visible = true
+		var sd: Dictionary = list[i]
+		var info: Dictionary = ToolSkins.unlock_info(profile, sd)
+		var rcol: Color = info.get("color", ToolSkins.rarity(int(sd["rarity"]))["color"])
+		var rbase: Color = ToolSkins.rarity(int(sd["rarity"]))["color"]
+		var selected: bool = str(sd["id"]) == _shop_sel_skin
+		var owned: bool = bool(info.get("owned", false))
+		nl.text = str(sd["name"])
+		var sub := str(ToolSkins.rarity(int(sd["rarity"]))["name"])
+		var u: Dictionary = sd.get("unlock", {})
+		if not owned:
+			match str(u.get("kind", "")):
+				"ad":
+					sub += " · РЕКЛАМА / ЕЖЕДНЕВНЫЙ ВХОД"
+				"money":
+					sub += " · $" + ToolSkins.fmt_money(int(u.get("price", 0)))
+					if not owned_tool:
+						sub += " · НУЖЕН ИНСТРУМЕНТ"
+				"code":
+					sub += " · СЕКРЕТНЫЙ КОД"
+				_:
+					sub += " · " + ToolSkins.cond_text(str(u.get("cond", "")))
+		else:
+			sub += " · " + str(info.get("text", ""))
+		sl.text = sub
+		sl.add_theme_color_override("font_color", rcol if (selected or owned) else Color(0.6, 0.67, 0.8))
+		stripe.color = rcol
+		nl.add_theme_color_override("font_color", Color.WHITE if (selected or owned) else Color(0.76, 0.81, 0.92))
+		if selected:
+			var bg_s := Color(rbase.r * 0.22, rbase.g * 0.22, rbase.b * 0.22, 0.98)
+			btn.add_theme_stylebox_override("normal", UITheme.style(bg_s, rcol, 2, 0, 0, 8, 4, 8, 4, 3))
+			btn.add_theme_stylebox_override("hover", UITheme.style(bg_s.lightened(0.06), rcol.lightened(0.2), 2, 0, 0, 8, 4, 8, 4, 3))
+			btn.add_theme_stylebox_override("pressed", UITheme.style(bg_s, rcol, 2, 0, 0, 8, 4, 8, 4, 3))
+		else:
+			var bcol := Color(rbase.r, rbase.g, rbase.b, 0.62 if owned else 0.24)
+			var bg := Color(0.06, 0.075, 0.135, 0.96) if owned else Color(0.04, 0.05, 0.095, 0.92)
+			btn.add_theme_stylebox_override("normal", UITheme.style(bg, bcol, 2 if owned else 1, 0, 0, 8, 4, 8, 4, 3))
+			btn.add_theme_stylebox_override("hover", UITheme.style(bg.lightened(0.06), rcol, 2, 0, 0, 8, 4, 8, 4, 3))
+			btn.add_theme_stylebox_override("pressed", UITheme.style(bg, rcol, 2, 0, 0, 8, 4, 8, 4, 3))
+		# Видимая рамка фокуса для навигации с геймпада.
+		btn.add_theme_stylebox_override("focus", UITheme.style(Color(1, 1, 1, 0.08), Color(1, 1, 1, 0.92), 2, 0, 0, 8, 4, 8, 4, 3))
+	if _shop_skin_msg != null:
+		_shop_skin_msg.text = _skin_msg_text
+		_shop_skin_msg.add_theme_color_override("font_color", _skin_msg_color)
 
 
 func _shop_update_detail() -> void:
@@ -3861,7 +4490,83 @@ func _shop_update_detail() -> void:
 		else:
 			_set_shop_btn(_shop_btn_inventory, "ДОБАВИТЬ В ИНВЕНТАРЬ", true)
 		_shop_show_preview("tool:" + id, func() -> void: _shop_preview.show_tool(id))
+	elif _shop_tab == "skins":
+		var tid_sk := _shop_sel_tool
+		if not ProfileData.all_tool_ids().has(tid_sk):
+			tid_sk = "hammer"
+			_shop_sel_tool = tid_sk
+		var slist := ToolSkins.skins_for_tool(tid_sk)
+		var sd: Dictionary = ToolSkins.skin(_shop_sel_skin)
+		if sd.is_empty() or str(sd.get("tool", "")) != tid_sk:
+			var pick_i := 0
+			for k in slist.size():
+				if str((slist[k] as Dictionary).get("id", "")) == profile.equipped_skin(tid_sk):
+					pick_i = k
+			_shop_sel_skin = str((slist[pick_i] as Dictionary).get("id", ""))
+			sd = ToolSkins.skin(_shop_sel_skin)
+		var sinfo: Dictionary = ToolSkins.unlock_info(profile, sd)
+		var rar_i := int(sd.get("rarity", 0))
+		var rar_name := str(ToolSkins.rarity(rar_i)["name"])
+		var rcol: Color = ToolSkins.rarity(rar_i)["color"]
+		var sname := str(sd["name"])
+		_shop_name_label.text = sname
+		_shop_name_label.add_theme_font_size_override("font_size", UITheme.fs(20 if sname.length() <= 14 else (16 if sname.length() <= 20 else 13)))
+		_shop_name_label.add_theme_color_override("font_color", rcol.lightened(0.28))
+		_shop_tag_label.text = "%s  ·  %s" % [rar_name, ProfileData.tool_name(tid_sk)]
+		_shop_tag_label.add_theme_color_override("font_color", rcol)
+		var desc_txt := ToolSkins.desc(sd)
+		var detail_txt := str(sinfo.get("detail", ""))
+		var prog_txt := str(sinfo.get("progress", ""))
+		var all_txt := desc_txt
+		if detail_txt != "":
+			all_txt += "  " + detail_txt
+		if prog_txt != "":
+			all_txt += "  " + prog_txt
+		_shop_desc_label.text = all_txt
+		_shop_status_label.text = str(sinfo.get("text", ""))
+		_shop_status_label.add_theme_color_override("font_color", sinfo.get("color", rcol))
+		var mech: Dictionary = sd.get("mech", {})
+		if not mech.is_empty() and str(mech.get("text", "")) != "":
+			_shop_perk_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.35))
+			_shop_perk_label.text = "ЛЕГЕНДАРНАЯ МЕХАНИКА · " + str(mech["text"])
+		elif rar_i == 2:
+			_shop_perk_label.add_theme_color_override("font_color", Color(0.86, 0.68, 1.0))
+			_shop_perk_label.text = "ЭПИЧЕСКИЙ СКИН: НОВАЯ РАСКРАСКА + ИЗМЕНЕНИЕ МОДЕЛИ + СВЕЧЕНИЕ И ПАРЯЩИЕ ИСКРЫ"
+		elif rar_i == 1:
+			_shop_perk_label.add_theme_color_override("font_color", Color(0.56, 0.82, 1.0))
+			_shop_perk_label.text = "РЕДКИЙ СКИН: НОВАЯ РАСКРАСКА + АКЦЕНТНЫЕ НАКЛАДКИ НА МОДЕЛЬ"
+		elif str(sd.get("kind", "")) == "festive":
+			_shop_perk_label.add_theme_color_override("font_color", Color(0.72, 0.8, 0.92))
+			_shop_perk_label.text = "ОБЫЧНЫЙ СКИН: ТОЛЬКО РАСКРАСКА КОРПУСА. ВЫБИРАЕТСЯ И НАДЕВАЕТСЯ НА ИНСТРУМЕНТ."
+		else:
+			_shop_perk_label.add_theme_color_override("font_color", Color(0.72, 0.8, 0.92))
+			_shop_perk_label.text = "СТАРТОВЫЙ СКИН: ЗАВОДСКАЯ РАСКРАСКА, ДОСТУПЕН С НАЧАЛА"
+		_shop_btn_streamer.visible = false
+		_shop_btn_skin_main.visible = true
+		_shop_btn_buy.visible = false
+		_shop_btn_upgrade.visible = false
+		_shop_btn_inventory.visible = false
+		match str(sinfo.get("action", "")):
+			"equip":
+				if bool(sinfo.get("equipped", false)):
+					_set_shop_btn(_shop_btn_skin_main, "ВЫБРАН", false, Color(0.85, 0.95, 0.75, 0.95))
+				else:
+					_set_shop_btn(_shop_btn_skin_main, "ВЫБРАТЬ", true)
+			"buy":
+				var need_tool: bool = not profile.is_tool_owned(tid_sk)
+				if need_tool:
+					_set_shop_btn(_shop_btn_skin_main, "КУПИТЬ  $%s" % ToolSkins.fmt_money(int(sinfo.get("price", 0))), false, Color(1.0, 0.72, 0.55, 0.85))
+				elif bool(sinfo.get("can_act", false)):
+					_set_shop_btn(_shop_btn_skin_main, "КУПИТЬ  $%s" % ToolSkins.fmt_money(int(sinfo.get("price", 0))), true)
+				else:
+					_set_shop_btn(_shop_btn_skin_main, "КУПИТЬ  $%s" % ToolSkins.fmt_money(int(sinfo.get("price", 0))), false, Color(1.0, 0.66, 0.5, 0.85))
+			"ad":
+				_set_shop_btn(_shop_btn_skin_main, "ПОЛУЧИТЬ ЗА РЕКЛАМУ", true)
+			_:
+				_set_shop_btn(_shop_btn_skin_main, "НЕДОСТУПНО", false)
+		_shop_show_preview("skin:" + tid_sk + ":" + _shop_sel_skin, func() -> void: _shop_preview.show_tool(tid_sk, _shop_sel_skin))
 	else:
+		_shop_btn_skin_main.visible = false
 		var s := ProfileData.streamer_cfg(_shop_sel_streamer)
 		var sid := str(s["id"])
 		_shop_sel_streamer = sid
@@ -4144,6 +4849,7 @@ func _start_tutorial() -> void:
 	menu_cam.current = false
 	var tut_loadout: Array = ["hammer", "drill"]
 	player.apply_loadout(tut_loadout, ProfileData.streamer_cfg("hero"), {})
+	player.apply_skins(profile.active_skins())
 	player.setup_spawn(world.spawn_point, world.spawn_yaw)
 	player.set_controls(true)
 	player.tool_view.select_slot(0)
@@ -4241,6 +4947,9 @@ func _set_tutorial_step(step: int) -> void:
 
 
 func _on_any_voxels_destroyed(count: int, tool: String, _world_pos: Vector3, _mats: Dictionary) -> void:
+	# Общий счётчик сломанных вокселей для условий скинов (эпические «сломай N вокселей»).
+	if profile != null and count > 0 and state == State.PLAYING and not _sandbox_mode:
+		profile.add_skin_stat("voxels_destroyed", count)
 	if state != State.TUTORIAL or count <= 0:
 		return
 	if tool == "hammer" and _tut_step >= 1 and _tut_step <= 2:
@@ -4269,24 +4978,26 @@ func _on_any_prop_destroyed(_kind: String, _tool: String, _world_pos: Vector3) -
 func _on_jammer_activated() -> void:
 	if world == null or stream == null:
 		return
+	# Легендарный скин «Конец эфира» глушит чат 20 секунд вместо 10.
+	var jam_s := int(round(player.jammer_duration())) if player != null else 10
 	var jammed_task := false
 	if not _sandbox_mode and stream.active:
-		jammed_task = stream.apply_jammer()
+		jammed_task = stream.apply_jammer(float(jam_s))
 	var plane_fall := false
 	if world.map_id == "boeing":
 		plane_fall = world.trigger_jammer_fall()
 	if _sandbox_mode:
 		if sandbox_ui != null:
-			sandbox_ui.show_toast("ГЛУШИЛКА: ЛАЙНЕР ТЕРЯЕТ УПРАВЛЕНИЕ!" if plane_fall else "ГЛУШИЛКА: РАДИОЭФИР ПОДАВЛЕН НА 10 СЕКУНД", UITheme.RED if plane_fall else UITheme.YELLOW)
+			sandbox_ui.show_toast("ГЛУШИЛКА: ЛАЙНЕР ТЕРЯЕТ УПРАВЛЕНИЕ!" if plane_fall else "ГЛУШИЛКА: РАДИОЭФИР ПОДАВЛЕН НА %d СЕКУНД" % jam_s, UITheme.RED if plane_fall else UITheme.YELLOW)
 	elif hud != null:
 		if plane_fall and jammed_task:
-			hud.show_toast("ГЛУШИЛКА: ЧАТ МОЛЧИТ 10 С · ЗАДАНИЕ СБРОШЕНО · ЛАЙНЕР ПАДАЕТ!", UITheme.RED)
+			hud.show_toast("ГЛУШИЛКА: ЧАТ МОЛЧИТ %d С · ЗАДАНИЕ СБРОШЕНО · ЛАЙНЕР ПАДАЕТ!" % jam_s, UITheme.RED)
 		elif plane_fall:
 			hud.show_toast("ГЛУШИЛКА: СВЯЗЬ ПОДАВЛЕНА · ЛАЙНЕР ТЕРЯЕТ УПРАВЛЕНИЕ!", UITheme.RED)
 		elif jammed_task:
-			hud.show_toast("ГЛУШИЛКА: ЧАТ МОЛЧИТ 10 С · ЗАДАНИЕ СБРОШЕНО, ДОНАТ ОСТАЛСЯ", UITheme.YELLOW)
+			hud.show_toast("ГЛУШИЛКА: ЧАТ МОЛЧИТ %d С · ЗАДАНИЕ СБРОШЕНО, ДОНАТ ОСТАЛСЯ" % jam_s, UITheme.YELLOW)
 		else:
-			hud.show_toast("ГЛУШИЛКА: ЧАТ МОЛЧИТ 10 СЕКУНД", UITheme.YELLOW)
+			hud.show_toast("ГЛУШИЛКА: ЧАТ МОЛЧИТ %d СЕКУНД" % jam_s, UITheme.YELLOW)
 	Diagnostics.log_event("JAMMER world=%s plane_fall=%s task_reset=%s" % [world.map_id, str(plane_fall), str(jammed_task)])
 
 
@@ -4455,7 +5166,7 @@ func _build_help() -> void:
 	_pad_hint_text(pad_help, "",
 		"ГЕЙМПАД: {ls} — ходьба · {rs} — обзор · {rt} — удар / бурение / выстрел / луч / закладка C-4 (удерживай — серия ударов) · {lt} — взорвать все C-4 · {a} — прыжок (джетпак) · {b} — присед (нажатие-переключатель) · {l3} — бег (нажатие-переключатель) · {lb} / {rb} / {x} — инструменты · {dpad_left} / {dpad_right} — голос в опросе · {dpad_up} — чат · {dpad_down} — реклама · {y} — сесть в машину / выйти · {back} — подсказки · {start} — пауза.\nПЕСОЧНИЦА: {dpad_up} — мастерская Строителя · {dpad_down} — noclip · {r3} — записать момент · {a} / {b} / {ls} — полёт в noclip.\nМЕНЮ: {dpad} / {ls} — выбор · {a} — подтвердить · {b} — назад · R1 / L1 или RT / LT — вкладки настроек, магазина и рекордов · D-pad ←/→ на ползунке или списке — изменить значение.\nМАШИНА «ВЕКТОР S4»: {y} — сесть / выйти · {rt} — газ · {lt} — тормоз / назад · {ls} — руль · {a} — ручник · {b} / {l3} — передача вниз / вверх · {x} — фары · {rs} — обзор.")
 	_help_section(v, "МУЗЫКА И ЗВУК", "У каждой части игры своя тема: спокойный лаунж «VIBESTREAM Tonight» в меню, сюжетном хабе, прологе и обучении; бодрый «Builder's Playground» в хабе песочницы и свободной игре; большая тема «On Air Anthem» на стримах-контрактах. Победа, провал, выход в эфир и вирусный момент озвучены короткими стингерами.\nГул толпы и реакции зала (восторг, «у-у-у», разочарованное «а-а-а») следуют за числом зрителей и хайпом. Удары, стекло, взрывы, обломки и шаги собраны из нескольких вариаций. Громкость музыки, звуков и общая громкость настраиваются в «НАСТРОЙКАХ» → «ЗВУК»; клавиша M мгновенно включает и выключает весь звук (шина Master).", UITheme.PINK)
-	_help_section(v, "ИНВЕНТАРЬ И ИНСТРУМЕНТЫ", "У героя 4 слота, у Грома — 6, у Инженера и Клипмейкера — по 5. Набор в слотах задаётся в магазине. Всего 18 инструментов.\nКУВАЛДА — тяжёлый удар по площади; МОЛОТОК — быстрые, но слабее удары; ДРЕЛЬ — точечное бурение (зажми ЛКМ); ПИСТОЛЕТ — точные выстрелы; РПГ — ракета с взрывом; ЛАЗЕР — непрерывный луч (зажми ЛКМ); БЕНЗОПИЛА — зажми ЛКМ: быстро пилит дерево, плохо берёт бетон; ГИДРАВЛИЧЕСКИЙ ДОМКРАТ — силовой удар, выбивает стену и подбрасывает обломки; ТЕРМОРЕЗ — зажми ЛКМ: прожигает бетон и поджигает всё вокруг; ДЖЕТПАК — зажми SPACE — взлёт, отпусти — плавный спуск; C-4 — ЛКМ заложить, ПКМ взорвать все; ЛОМ — быстрые точные удары; АК-47 — очередь (зажми ЛКМ); ГРАНАТА — бросок с взрывом; КОКТЕЙЛЬ МОЛОТОВА — поджог при ударе; ФИЗ-ПУШКА — ЛКМ захватить/отпустить предмет или вырвать кусок стены, ПКМ заморозить (на борту летящего самолёта удерживаемые, уроненные и брошенные предметы сохраняют скорость лайнера); ПОРТАЛЬНАЯ ПУШКА — ЛКМ синий портал, ПКМ оранжевый; ГЛУШИЛКА — 10 секунд тишины в чате, сброс задания доната (деньги остаются), падение VIBE-747, кулдаун 180 секунд.", UITheme.PINK)
+	_help_section(v, "ИНВЕНТАРЬ И ИНСТРУМЕНТЫ", "У героя 4 слота, у Грома — 6, у Инженера и Клипмейкера — по 5. Набор в слотах задаётся в магазине. Всего 18 инструментов.\nКУВАЛДА — тяжёлый удар по площади; МОЛОТОК — быстрые, но слабее удары; ДРЕЛЬ — точечное бурение (зажми ЛКМ); ПИСТОЛЕТ — точные выстрелы; РПГ — ракета с взрывом; ЛАЗЕР — непрерывный луч (зажми ЛКМ); БЕНЗОПИЛА — зажми ЛКМ: быстро пилит дерево, плохо берёт бетон; ГИДРАВЛИЧЕСКИЙ ДОМКРАТ — силовой удар, выбивает стену и подбрасывает обломки; ТЕРМОРЕЗ — зажми ЛКМ: прожигает бетон и поджигает всё вокруг; ДЖЕТПАК — зажми SPACE — взлёт, отпусти — плавный спуск; C-4 — ЛКМ заложить, ПКМ взорвать все; ЛОМ — быстрые точные удары; АК-47 — очередь (зажми ЛКМ); ГРАНАТА — бросок с взрывом; КОКТЕЙЛЬ МОЛОТОВА — поджог при ударе; ФИЗ-ПУШКА — ЛКМ захватить/отпустить предмет, машину или вырвать кусок стены, ПКМ заморозить (на борту летящего самолёта удерживаемые, уроненные и брошенные предметы сохраняют скорость лайнера); ПОРТАЛЬНАЯ ПУШКА — ЛКМ синий портал, ПКМ оранжевый; ГЛУШИЛКА — 10 секунд тишины в чате, сброс задания доната (деньги остаются), падение VIBE-747, кулдаун 180 секунд.", UITheme.PINK)
 	_help_section(v, "ВОКСЕЛЬНАЯ МЕБЕЛЬ", "Вся мебель и реквизит собраны из маленьких кубиков 0,05 м: столы, стулья, диваны, кровати, шкафы, стеллажи с книгами и глобусом, телевизор с трансляцией на экране, холодильник с магнитиками, кухонные тумбы с раковиной и плитой, стиральная машина, деревянные ящики, взрывные и мусорные баки, торшер, садовая скамейка и почтовый ящик.\nЛомается мебель ровно так же, как стены, — те же радиусы воронок и каналов, смещения от поверхности, сила, бюджеты энергии, селективность по твёрдости и рваный край; на один джоуль выбивается тот же объём материала (кубик 0,05 м в 15,6 раза меньше вокселя стены 0,125 м). Кувалда, молоток и домкрат выбивают воронки, дрель, пистолет, лазер, бензопила и терморез прожигают каналы; удар не толкает и не подбрасывает предмет, как не отлетают и стены. Выбитые кубики разлетаются физическими обломками, отсоединившиеся части падают сами, а предмет исчезает, только когда воксели кончились (или остаток — пара кубиков), без мгновенного рассыпания от доли урона. Взрывы C-4, РПГ и баков выбивают в мебели ту же воронку, что и в стенах (радиус × 0,7). Если предмет упал с высоты (столкнули, подбросило взрывом, сбросили с этажа), его край, которым он ударился, рассыпается кубиками: с 0,5 м — почти незаметно, с 2 м — несколько процентов, с 8+ м — примерно четверть; предмет при этом остаётся целым. Взрывные баки детонируют, когда выбито ≥10% их вокселей, от падения с высоты или от взрыва рядом.", UITheme.CYAN)
 	_help_section(v, "ТРАНСПОРТ: «ВЕКТОР S4»", "У двухэтажного дома на парковке во дворе стоит полностью воксельная машина «ВЕКТОР S4» (кубики 0,05 м, как мебель и окружение): десять тусклых выцветших «старых» оттенков краски (случайный выбор), пыльные пятна и рыжие подтёки; салон наполнен — сиденья, торпедо с деревом и приборами, руль, центральная консоль с рычагом КПП и дверные карты — и виден сквозь полупрозрачные стёкла. Колёса крутятся при движении и передние поворачиваются при рулении; вымышленный логотип-ромб на капоте и «V» на багажнике, двойная решётка, L-образные ходовые огни, панорамная крыша, 5-спицевые диски. Подойди и нажми E — игрок садится, прицел-перекрестие пропадает, а вид переключается с первого лица на третье (камера за кормой; мышь или правый стик вращают обзор); после выхода прицел возвращается. Управление: W/S — газ и тормоз (после остановки S автоматически включает задний ход, W — снова первую), A/D — руль, SHIFT/CTRL — передачи R/N/1–5 (ограничивают максимальную скорость и тягу), SPACE — ручник, F — фары (светятся линзы и два прожектора), E — выйти (игрок появляется у двери). Машина ломается инструментами и взрывами, как остальные предметы: кувалда, молоток, домкрат и взрывы выбивают воксельные воронки, дрель, пистолет, лазер, бензопила, терморез, автомат и лом прожигают каналы/царапают кузов, салон и колёса; выбитые кубики разлетаются физическими обломками, а когда кубиков почти не остаётся — машина разваливается целиком. Столкновения: в непрочный материал (штукатурка, обои, дерево, забор, стекло, листва, ткань) машина проламывает проём и проезжает дальше, почти не теряя кубиков; в прочный (бетон, камень, кирпич, тёмный металл ROOF, черепица, кора) оставляет воронку и сама мнётся: на медленной скорости — немного кубиков, на средней — больше, на быстрой — много (около 24 / 171 / 703 кубиков). При очень сильном прямом ударе колесом (скорость от ~10 м/с) о прочный материал колесо может отвалиться и улететь обломком — машина теряет часть тяги, а без передних колёс почти не рулится; при 0 кубиков кузова машина разваливается полностью. Двигатель не ломается — машина продолжает ехать, пока есть кузов. HUD машины показывает скорость, передачу, фары и состояние кузова в процентах.", UITheme.CYAN)
 	_help_section(v, "МАГАЗИН, ПРОКАЧКА И СТРИМЕРЫ", "В магазине две вкладки: «ИНСТРУМЕНТЫ» и «СТРИМЕРЫ». Клик по иконке показывает товар на 3D-витрине. У инструмента три кнопки — «КУПИТЬ», «ПРОКАЧАТЬ» (до 3 уровня) и «ДОБАВИТЬ В ИНВЕНТАРЬ» / «УБРАТЬ ИЗ ИНВЕНТАРЯ». У стримера одна кнопка — «КУПИТЬ/ВЫБРАТЬ».\nЧем выше пиковый онлайн, тем больше инструментов и стримеров открыто. Деньги приносит только выплата за закрытый контракт (ставка за звёзды + бонус за клипы + реклама и голосования), а также страховка при гибели стримера.\n«ПРОКАЧКА КАНАЛА» в хабе — постоянные улучшения: ДОНАТ-СТРИМ (+10% к донатам за ур.), ПРОДВИЖЕНИЕ (+8% стартовых зрителей), КЛИП-МЕЙКЕР (+25% к бонусу за клипы), СТРАХОВКА СТРИМЕРА (25% базовой выплаты при смерти), РЕКЛАМНЫЙ МЕНЕДЖЕР (+20% к награде за рекламу).\nГЕРОЙ: 4 слота, зато +15% к хайпу и зрителям за обвалы и удары по стенам.\nГРОМ: скорость −35%, прыжок −20%, донаты ×2, 6 слотов и разрушаемость +35%.\nИНЖЕНЕР: обвалы и перевес дают +60% хайпа и зрителей, но взрывчатка (C-4 и РПГ) слабее на 25%, а обычное долбление стен ценит меньше.\nКЛИПМЕЙКЕР: каждый клип считается и платит ×2, шкала клипов копится на 35% быстрее, а первый разгром каждого нового типа мебели за эфир сразу даёт клип; прямой урон −15%, донаты −20%.", UITheme.GREEN)
@@ -4961,6 +5672,7 @@ func _build_ad() -> void:
 	var reward := UITheme.label("НАГРАДА: +$%d К ВЫПЛАТЕ КОНТРАКТА (ДО %d РАЗ ЗА СТРИМ)" % [Monetization.REWARD_AD_BONUS, Monetization.REWARD_AD_MAX_PER_STREAM], 11, UITheme.YELLOW, 3)
 	reward.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(reward)
+	_ad_reward_label = reward
 	var note := UITheme.label("В RuStore-сборке вместо этой вставки подключается RuStore Ads SDK.", 8, UITheme.DIM, 3)
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(note)
@@ -6197,6 +6909,9 @@ func _run_autotest(mode: String) -> void:
 	elif mode == "planephys":
 		await _autotest_planephys()
 		get_tree().quit()
+	elif mode == "carphys":
+		await _autotest_carphys()
+		get_tree().quit()
 	elif mode == "ui_news":
 		await _autotest_ui_news(out_dir)
 		get_tree().quit()
@@ -6342,6 +7057,9 @@ func _run_autotest(mode: String) -> void:
 	elif mode == "gfx":
 		await _autotest_gfx(out_dir)
 		get_tree().quit()
+	elif mode == "skins":
+		await _autotest_skins(out_dir)
+		get_tree().quit()
 	elif mode == "tour4" or mode == "tour5":
 		await _autotest_tour_order(out_dir, mode)
 		get_tree().quit()
@@ -6383,6 +7101,9 @@ func _run_autotest(mode: String) -> void:
 		get_tree().quit()
 	elif mode == "touch":
 		await _autotest_touch(out_dir)
+		get_tree().quit()
+	elif mode == "perf":
+		await _autotest_perf(out_dir)
 		get_tree().quit()
 	elif mode == "padui":
 		await _autotest_padui(out_dir)
@@ -7362,6 +8083,84 @@ func _autotest_planephys() -> void:
 		print("PLANEPHYS rip_keep loose=%s drift=%s rel=%s world_vel=%s ok=%s" % [str(world.plane_body_is_loose(rip)), str(rip_drift.snapped(Vector3(0.01, 0.01, 0.01))), str(rip_l1.snapped(Vector3(0.01, 0.01, 0.01))), str(r_world_v.snapped(Vector3(0.1, 0.1, 0.1))), str(rip_keep_ok)])
 
 
+## Физ-пушка и машина: захват CarVehicle лучом, подъём, заморозка (ПКМ), удержание на луче и отпускание.
+func _autotest_carphys() -> void:
+	_autotest_lock_input()
+	profile.peak_online = 5000
+	profile.owned_tools = ProfileData.all_tool_ids()
+	profile.tool_levels = {}
+	profile.loadout = ["physicsgun"]
+	profile.owned_streamers = ["hero"]
+	profile.selected_streamer = "hero"
+	profile.selected_map = "house2"
+	profile.ensure_loadout_valid()
+	_load_world("house2")
+	await get_tree().create_timer(0.8).timeout
+	_start_round()
+	stream._donation_timer = 9999.0
+	stream._vote_timer = 9999.0
+	stream._event_timer = 9999.0
+	await get_tree().create_timer(0.6).timeout
+	var car: CarVehicle = world.vehicle
+	if car == null or not is_instance_valid(car):
+		print("CARPHYS no_car")
+		return
+	var tv: ToolView = player.tool_view
+	tv.set_tools(["physicsgun"], true)
+	tv.select_slot(0)
+	await get_tree().create_timer(0.6).timeout
+	# Переставляем машину на открытое место (у дома над ней крона дерева — она честно мешает подъёму).
+	car.speed = 0.0
+	car.global_position = Vector3(24.0, world._terrain_surface_y(24.0, 24.0), 24.0)
+	car.rotation = Vector3.ZERO
+	await _wait_phys(8)
+	var car0 := car.global_position
+	# Встаём в 4.3 м сбоку от машины и целимся в кузов.
+	player.global_position = car0 + Vector3(-4.3, 0.15, 0.3)
+	player.velocity = Vector3.ZERO
+	await _wait_phys(12)
+	_aim_at(player.global_position, car.global_position + Vector3(0.0, 0.85, 0.0))
+	await _wait_phys(4)
+	_aim_at(player.global_position, car.global_position + Vector3(0.0, 0.85, 0.0))
+	await _wait_phys(2)
+	var ray := player._raycast(14.0)
+	print("CARPHYS aim collider=%s is_car=%s player=%s car=%s" % [str(ray.get("collider", null)), str(ray.get("collider") == car), str(player.global_position.snapped(Vector3(0.01, 0.01, 0.01))), str(car.global_position.snapped(Vector3(0.01, 0.01, 0.01)))])
+	tv.trigger_down()
+	await _wait_phys(14)
+	var grabbed := player._phys_car == car and car.phys_held
+	var blocked_enter := not car.can_enter(player)
+	print("CARPHYS grab grabbed=%s held=%s cannot_enter=%s dist=%.2f y=%.2f frozen=%s" % [str(grabbed), str(car.phys_held), str(blocked_enter), car.global_position.distance_to(player.global_position), car.global_position.y, str(car.phys_frozen)])
+	# Поднимаем машину: наводим луч выше — она должна оторваться от земли и висеть на луче.
+	var y_before := car.global_position.y
+	_aim_at(player.global_position, car.global_position + Vector3(0.0, 4.2, 0.0))
+	for k in 60:
+		await _wait_phys(2)
+	var y_lift := car.global_position.y - y_before
+	var cam_fwd := -player.camera.global_transform.basis.z.normalized()
+	var expected: Vector3 = player.camera.global_position + cam_fwd * player._phys_dist
+	var follow_err := (car.global_position - expected).length()
+	print("CARPHYS lift lift=%.2f follow_err=%.2f held=%s y=%.2f dist=%.2f" % [y_lift, follow_err, str(player._phys_car == car), car.global_position.y, car.global_position.distance_to(player.global_position)])
+	# Заморозка ПКМ: машина замирает на весу, повторное нажатие возвращает управление лучом.
+	player._toggle_phys_freeze()
+	var p0 := car.global_position
+	await _wait_phys(30)
+	var frozen_drift := p0.distance_to(car.global_position)
+	var frozen_ok := car.phys_frozen and frozen_drift < 0.15
+	player._toggle_phys_freeze()
+	var unfrozen := not car.phys_frozen
+	print("CARPHYS freeze frozen=%s drift=%.3f unfrozen=%s" % [str(frozen_ok), frozen_drift, str(unfrozen)])
+	# Отпускаем: машина падает обратно на землю и снова доступна для посадки.
+	tv.trigger_up()
+	await _wait_phys(6)
+	var released := player._phys_car == null and not car.phys_held
+	for k in 70:
+		await _wait_phys(2)
+	var landed_dy := absf(car.global_position.y - car0.y)
+	var can_enter_again := car.can_enter(player)
+	var ok := grabbed and blocked_enter and y_lift > 1.0 and follow_err < 2.0 and frozen_ok and unfrozen and released and landed_dy < 0.6 and can_enter_again
+	print("CARPHYS release released=%s landed_dy=%.2f can_enter=%s speed=%.2f tilt=(%.2f,%.2f) ok=%s" % [str(released), landed_dy, str(can_enter_again), car.speed, car.rotation.x, car.rotation.z, str(ok)])
+
+
 ## Проверка физ-пушки в реальном геймплее: захват ящика лучом, перенос за прицелом, отпускание.
 func _autotest_physgun() -> void:
 	profile = ProfileData.test_profile()
@@ -8223,6 +9022,350 @@ func _autotest_tour_order(out_dir: String, mode: String) -> void:
 		await _tour_shot(out_dir, "tour5_meeting", Vector3(-4.5, 3.6, -0.5), Vector3(-3.4, 4.4, -4.6))
 		await _tour_shot(out_dir, "tour5_lounge", Vector3(-1.2, 3.6, 2.3), Vector3(-5.8, 4.2, 3.3))
 		await _tour_shot(out_dir, "tour5_hall2", Vector3(0.2, 3.6, 4.4), Vector3(5.0, 4.5, 1.2))
+
+
+## Проверка скинов инструментов: каталог (у каждого инструмента 5 скинов: 2 обычных, редкий, эпический,
+## легендарный), получение (старт, покупка, достижения, реклама, ежедневный вход, секретный код, заказы 3★,
+## сюжет, 0% карты, пик 10 000, время), сохранение, магазин «СКИНЫ», накладки/эффекты в ToolView и легендарная
+## механика (ударная волна кувалды, сила дрели, радиус и поджог C-4, длительность глушилки и т.д.).
+func _autotest_skins(out_dir: String) -> void:
+	# ---------- 1. Каталог
+	var all := ToolSkins.all_skins()
+	var ids := ProfileData.all_tool_ids()
+	var min_cnt := 99
+	var bad := 0
+	var rar_ok := 0
+	for tid in ids:
+		var list := ToolSkins.skins_for_tool(tid)
+		min_cnt = mini(min_cnt, list.size())
+		var seen := {}
+		for sd in list:
+			seen[int(sd["rarity"])] = true
+			if str(sd.get("name", "")) == "":
+				bad += 1
+		if seen.has(0) and seen.has(1) and seen.has(2) and seen.has(3) and list.size() >= 4:
+			rar_ok += 1
+		if tid != "jetpack":
+			if int(ToolSkins.skin(tid + "_rare").get("addon_level", 0)) != 1:
+				bad += 1
+			if int(ToolSkins.skin(tid + "_epic").get("addon_level", 0)) != 2:
+				bad += 1
+			if int(ToolSkins.skin(tid + "_legend").get("addon_level", 0)) != 3:
+				bad += 1
+		var lm: Dictionary = ToolSkins.skin(tid + "_legend").get("mech", {})
+		if str(lm.get("id", "")) == "" or str(lm.get("text", "")) == "":
+			bad += 1
+	print("SKINS catalog tools=%d total=%d min_per_tool=%d distinct_rarities_tools=%d/%d bad=%d" % [ids.size(), all.size(), min_cnt, rar_ok, ids.size(), bad])
+
+	# ---------- 2. Профиль: старт, покупка, достижение, реклама, ежедневный вход, код, сохранение
+	var p := ProfileData.test_profile()
+	p.money = 5000
+	var st_owned := 0
+	for sd in all:
+		if p.owns_skin(str(sd["id"])):
+			st_owned += 1
+	print("SKINS fresh owned=%d starters_expected=%d hammer_equipped=%s" % [st_owned, ids.size(), p.equipped_skin("hammer")])
+	var price_h: int = int(ToolSkins.skin("hammer_rare").get("unlock", {}).get("price", 0))
+	var ok_buy: bool = p.buy_skin("hammer_rare")
+	p.equip_skin("hammer_rare")
+	p.add_skin_stat("voxels_destroyed", 1000)
+	var g1: Array = p.check_skin_unlocks()
+	var ok_ad: bool = p.grant_ad_skin("hammer_festive")
+	var ok_ad2: bool = p.grant_ad_skin("hammer_festive")
+	var daily1: Dictionary = p.claim_daily_login()
+	var daily2: Dictionary = p.claim_daily_login()
+	var code_got: String = p.redeem_skin_code("thor")
+	if p.owns_skin("hammer_legend"):
+		p.equip_skin("hammer_legend")
+	var code_again: String = p.redeem_skin_code("THOR")
+	var code_bad: String = p.redeem_skin_code("НЕСУЩЕСТВУЕТ")
+	for sd in all:
+		if str(sd.get("kind", "")) == "festive":
+			p.grant_skin(str(sd["id"]))
+	p.daily_login_date = "2000-01-01"
+	var m_before := p.money
+	var daily3: Dictionary = p.claim_daily_login()
+	print("SKINS buy=%s money=%d(price=%d) equip=%s ad=%s ad_again=%s daily_type=%s daily_again_empty=%s code=%s again='%s' bad='%s' daily_all_owned=%s(+$%d)" % [
+		str(ok_buy), p.money, price_h, p.equipped_skin("hammer"), str(ok_ad), str(ok_ad2), str(daily1.get("type", "")), str(daily2.is_empty()),
+		code_got, code_again, code_bad, str(daily3.get("type", "")), p.money - m_before])
+	print("SKINS unlock_by_achievement=%s owns_drill_rare=%s" % [str(g1), str(p.owns_skin("drill_rare"))])
+	var p2 := ProfileData.new()
+	p2.from_dict(p.to_dict())
+	var same := p2.equipped_skin("hammer") == "hammer_legend" and p2.owns_skin("hammer_rare") and p2.owns_skin("drill_rare") and int(p2.skin_stat("voxels_destroyed")) == 1000 and p2.daily_login_date == p.daily_login_date
+	print("SKINS save_roundtrip=%s equipped=%s owned=%d codes=%s" % [str(same), p2.equipped_skin("hammer"), p2.owned_skins.size(), str(p2.secret_codes_used)])
+
+	# ---------- 3. Условия: заказы 3★, сюжет, 0% карты, пик 10 000, время < 2 минут, донаты
+	var q := ProfileData.test_profile()
+	for oid in ["house2", "house3", "manor", "office", "warehouse", "factory", "tower", "boeing"]:
+		q.record_contract_result(oid, 3, 1000)
+	q.story_finished = true
+	q.peak_online = 10000
+	q.add_skin_stat("voxels_destroyed", 10000)
+	q.add_skin_stat("donations_total", 3000)
+	q.mark_full_destroy()
+	q.record_fast_time("tower", 95.0)
+	q.record_fast_time("warehouse", 110.0)
+	q.record_fast_time("office", 118.0)
+	var gained: Array = q.check_skin_unlocks()
+	var expect := ["hammer_epic", "mallet_epic", "drill_rare", "drill_legend", "laser_epic", "laser_legend", "jack_epic", "jack_legend", "jetpack_epic",
+		"thermite_epic", "chainsaw_epic", "c4_epic", "c4_rare", "grenade_epic", "molotov_epic", "jammer_epic", "crowbar_epic",
+		"ak_epic", "pistol_epic", "pistol_rare", "rpg_epic", "physicsgun_epic", "portal_epic"]
+	var missing := ""
+	for e in expect:
+		if not q.owns_skin(e):
+			missing += e + " "
+	print("SKINS conditions gained=%d expected_missing='%s' full_destroy=%s fast_tower=%s peak_inf=%s" % [gained.size(), missing, str(ToolSkins.cond_met(q, "full_destroy")), str(ToolSkins.cond_met(q, "fast_tower")), str(ToolSkins.cond_met(q, "peak_infinity"))])
+
+	# ---------- 4. Магазин «СКИНЫ» (окно): карточки, витрина, клики мышью, реклама, секретный код
+	_show_menu()
+	await get_tree().create_timer(0.45).timeout
+	profile.money = 5000
+	profile.owned_tools = Array(ProfileData.all_tool_ids())
+	profile.loadout = ["hammer", "drill", "jetpack", "c4"]
+	profile.peak_online = 5000
+	profile.owned_skins = []
+	for sid in ["hammer_legend", "drill_legend", "jetpack_legend", "c4_legend"]:
+		profile.grant_skin(sid)
+	profile.equipped_skins = {"hammer": "hammer_legend", "drill": "drill_legend", "jetpack": "jetpack_legend", "c4": "c4_legend"}
+	_shop_sel_tool = "hammer"
+	_open_shop()
+	await get_tree().create_timer(0.35).timeout
+	_shop_set_tab("skins")
+	await get_tree().create_timer(0.45).timeout
+	_shop_pick_skin_index(1)
+	await get_tree().create_timer(0.35).timeout
+	await _capture(out_dir + "/skins_shop_festive.png")
+	_shop_pick_skin_index(2)
+	await get_tree().create_timer(0.35).timeout
+	await _capture(out_dir + "/skins_shop_rare.png")
+	_shop_pick_skin_index(3)
+	await get_tree().create_timer(0.35).timeout
+	await _capture(out_dir + "/skins_shop_epic.png")
+	_shop_pick_skin_index(4)
+	await get_tree().create_timer(0.35).timeout
+	await _capture(out_dir + "/skins_shop_legend.png")
+	# клик мышью «ВЫБРАТЬ» на эпическом скине кувалды (куплен? нет — сначала наденем легендарный: он уже надет; выберем классику и наденем обратно)
+	_shop_pick_skin_index(0)
+	await get_tree().create_timer(0.3).timeout
+	_mouse_click(_shop_btn_skin_main.get_global_rect().get_center())
+	await get_tree().create_timer(0.35).timeout
+	var eq_after_classic := profile.equipped_skin("hammer")
+	_shop_pick_skin_index(4)
+	await get_tree().create_timer(0.3).timeout
+	_mouse_click(_shop_btn_skin_main.get_global_rect().get_center())
+	await get_tree().create_timer(0.35).timeout
+	print("SKINS click equip: classic -> %s, legend -> %s (msg='%s')" % [eq_after_classic, profile.equipped_skin("hammer"), _skin_msg_text])
+	# покупка редкого скина кувалды мышью
+	_shop_pick_skin_index(2)
+	await get_tree().create_timer(0.3).timeout
+	var m0 := profile.money
+	_mouse_click(_shop_btn_skin_main.get_global_rect().get_center())
+	await get_tree().create_timer(0.35).timeout
+	print("SKINS click buy rare: money %d -> %d owned=%s equipped=%s" % [m0, profile.money, str(profile.owns_skin("hammer_rare")), profile.equipped_skin("hammer")])
+	# реклама за обычный «праздничный» скин
+	_shop_pick_skin_index(1)
+	await get_tree().create_timer(0.3).timeout
+	_mouse_click(_shop_btn_skin_main.get_global_rect().get_center())
+	await get_tree().create_timer(0.4).timeout
+	var ad_ok := state == State.AD and _ad_skin_pending == "hammer_festive"
+	if state == State.AD:
+		_finish_ad()
+	await get_tree().create_timer(0.35).timeout
+	print("SKINS ad flow: ad_state=%s pending_after='%s' owns_festive=%s equipped=%s msg='%s'" % [str(ad_ok), _ad_skin_pending, str(profile.owns_skin("hammer_festive")), profile.equipped_skin("hammer"), _skin_msg_text])
+	# секретный код через поле ввода (магазин скинов)
+	_shop_code_edit.text = "mjolnir"
+	_shop_redeem_code()
+	await get_tree().create_timer(0.35).timeout
+	print("SKINS code: owns_mallet_legend=%s equipped_mallet=%s sel_tool=%s sel_skin=%s msg='%s'" % [str(profile.owns_skin("mallet_legend")), profile.equipped_skin("mallet"), _shop_sel_tool, _shop_sel_skin, _skin_msg_text])
+	await _capture(out_dir + "/skins_shop_code.png")
+	# другой инструмент на витрине: бензопила с эпическим скином
+	_shop_sel_tool = "chainsaw"
+	_shop_sel_skin = "chainsaw_epic"
+	_shop_preview_key = ""
+	_refresh_shop()
+	await get_tree().create_timer(0.45).timeout
+	await _capture(out_dir + "/skins_shop_chainsaw_epic.png")
+	# джетпак (в руках модели нет — скин виден на витрине магазина)
+	_shop_sel_tool = "jetpack"
+	_shop_sel_skin = "jetpack_epic"
+	_shop_preview_key = ""
+	_refresh_shop()
+	await get_tree().create_timer(0.45).timeout
+	await _capture(out_dir + "/skins_shop_jetpack_epic.png")
+	# неверный код
+	_shop_code_edit.text = "НЕВЕРНЫЙ"
+	_shop_redeem_code()
+	await get_tree().create_timer(0.2).timeout
+	print("SKINS bad code msg='%s'" % _skin_msg_text)
+	# Клавиатурный ввод в поле кода (как в реальной игре): фокус на поле, синтетические нажатия клавиш g-r-e-e-k.
+	# Раньше Pad снимал фокус с поля на первом же символе — теперь фокус остаётся, текст набирается.
+	_shop_sel_tool = "molotov"
+	_shop_sel_skin = "molotov_classic"
+	_shop_preview_key = ""
+	_refresh_shop()
+	await get_tree().create_timer(0.2).timeout
+	_shop_code_edit.text = ""
+	_shop_code_edit.grab_focus()
+	await get_tree().create_timer(0.15).timeout
+	for ch2 in ["g", "r", "e", "e", "k"]:
+		var kc := OS.find_keycode_from_string(ch2.to_upper())
+		var ke := InputEventKey.new()
+		ke.pressed = true
+		ke.keycode = kc
+		ke.physical_keycode = kc
+		ke.unicode = ch2.to_upper().unicode_at(0)
+		Input.parse_input_event(ke)
+		await get_tree().process_frame
+		var ku := InputEventKey.new()
+		ku.pressed = false
+		ku.keycode = kc
+		ku.physical_keycode = kc
+		Input.parse_input_event(ku)
+		await get_tree().process_frame
+	var typed_text: String = _shop_code_edit.text
+	var focus_kept: bool = get_viewport().gui_get_focus_owner() == _shop_code_edit
+	_shop_redeem_code()
+	await get_tree().create_timer(0.25).timeout
+	print("SKINS typing: text='%s' focus_kept=%s owns_molotov_legend=%s msg='%s'" % [typed_text, str(focus_kept), str(profile.owns_skin("molotov_legend")), _skin_msg_text])
+	# Русская раскладка: «ФТЕШЬФЕЕУК» (те же клавиши, что ANTIMATTER) — код переводится в QWERTY и срабатывает.
+	profile.owned_skins.erase("c4_legend")
+	_shop_code_edit.text = "ФТЕШЬФЕЕУК"
+	_shop_redeem_code()
+	await get_tree().create_timer(0.25).timeout
+	print("SKINS ru_layout: owns_c4_legend=%s msg='%s'" % [str(profile.owns_skin("c4_legend")), _skin_msg_text])
+	# Геймпад: A на поле кода открывает экранную клавиатуру, набираем HOLY кнопками и жмём «ОК».
+	profile.owned_skins.erase("grenade_legend")
+	Pad.set_using_gamepad(true)
+	_shop_sel_tool = "c4"
+	_shop_sel_skin = "c4_classic"
+	_shop_preview_key = ""
+	_refresh_shop()
+	await get_tree().create_timer(0.2).timeout
+	_shop_code_edit.text = ""
+	_shop_code_edit.grab_focus()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await _pad_tap(JOY_BUTTON_A)
+	await get_tree().create_timer(0.3).timeout
+	var kb_vis: bool = _shop_keys_root != null and _shop_keys_root.visible
+	for ch3 in ["H", "O", "L", "Y"]:
+		for kb_any3 in _shop_key_buttons:
+			var kb3 := kb_any3 as Button
+			if kb3 != null and kb3.name == "Key" + ch3:
+				kb3.grab_focus()
+				await get_tree().process_frame
+				await _pad_tap(JOY_BUTTON_A)
+				break
+	var kb_buf: String = _shop_code_buffer
+	await _capture(out_dir + "/skins_shop_keyboard.png")
+	var ok_btn3 := _shop_keys_root.find_child("KeyOk", true, false) as Button
+	if ok_btn3 != null:
+		ok_btn3.grab_focus()
+		await get_tree().process_frame
+		await _pad_tap(JOY_BUTTON_A)
+	await get_tree().create_timer(0.35).timeout
+	print("SKINS gamepad keyboard: opened=%s buf='%s' closed=%s owns_grenade_legend=%s sel_tool=%s sel_skin=%s" % [str(kb_vis), kb_buf, str(not _shop_keys_root.visible), str(profile.owns_skin("grenade_legend")), _shop_sel_tool, _shop_sel_skin])
+	Pad.set_using_gamepad(false)
+	await get_tree().create_timer(0.2).timeout
+	_close_shop()
+
+	# ---------- 5. Раунд: скины в ToolView (накладки, эффекты, перекраска) и легендарные механики
+	profile.equipped_skins = {"hammer": "hammer_legend", "drill": "drill_legend", "jetpack": "jetpack_legend", "c4": "c4_legend"}
+	_start_round()
+	stream._donation_timer = 999.0
+	stream._event_timer = 999.0
+	await get_tree().create_timer(1.0).timeout
+	# Надеваем легендарные скины на все инструменты (проверяем механики, даже если инструмент не в лоадауте).
+	player.apply_skins({"hammer": "hammer_legend", "drill": "drill_legend", "jetpack": "jetpack_legend", "c4": "c4_legend",
+		"jammer": "jammer_legend", "rpg": "rpg_legend", "grenade": "grenade_legend", "molotov": "molotov_legend", "portal": "portal_legend"})
+	var tv: ToolView = player.tool_view
+	var addons := 0
+	var fx_nodes := 0
+	for tid in ["hammer", "drill", "c4", "jammer", "rpg"]:
+		if tv._skin_nodes.has(tid):
+			for n in (tv._skin_nodes[tid] as Array):
+				if is_instance_valid(n):
+					if str((n as Node).name).begins_with("SkinAddon"):
+						addons += 1
+					if str((n as Node).name) == "SkinFx":
+						fx_nodes += 1
+	var hmats: Dictionary = tv._mats.get("hammer", {})
+	var hmat0: StandardMaterial3D = null
+	var hmat_key := -1
+	for hk in hmats.keys():
+		hmat_key = int(hk)
+		break
+	if hmat_key >= 0:
+		hmat0 = hmats[hmat_key] as StandardMaterial3D
+	var hbase: Color = ToolVox.MAT_DEF[hmat_key][0] if hmat_key >= 0 else Color.WHITE
+	var drill_base: float = (1.0 + 0.15 * float(player.tool_level("drill") - 1)) * player.destruction_mult
+	print("SKINS toolview: active hammer=%s drill=%s c4=%s jammer=%s addons=%d fx=%d hammer_mat[%d]_tint=%s (factory %s)" % [tv.active_skin("hammer"), tv.active_skin("drill"), tv.active_skin("c4"), tv.active_skin("jammer"), addons, fx_nodes, hmat_key, str(hmat0.albedo_color) if hmat0 != null else "n/a", str(hbase)])
+	print("SKINS mechanics: hammer=%s drill_power_x=%.2f c4_mult=%.2f c4_fire=%s rpg_fire=%s grenade_mult=%.2f molotov_mult=%.2f jammer_dur=%.0f jammer_cd=%.0f jet_x=%.2f" % [
+		player.legend_mech("hammer"), player.tool_power("drill", 0.15) / maxf(0.001, drill_base), world.legend_c4_mult, str(world.legend_c4_fire), str(world.legend_rpg_fire),
+		world.legend_grenade_mult, world.legend_molotov_mult,
+		player.jammer_duration(), player.jammer_cooldown(), player.jet_speed_mult() / (1.0 + 0.1 * float(player.tool_level("jetpack") - 1))])
+	# Удар кувалдой по стене дома: классика vs легендарный скин (ударная волна 0.62 м против 0.42 м).
+	# Луч направлен явно вдоль -Z (не зависит от поворота камеры мышью), меняется только позиция игрока.
+	var hit_dir := Vector3(0.0, -0.04, -1.0).normalized()
+	var hit_ok := false
+	var found_hit: Dictionary = {}
+	# Фасад дома 2 — на z = 5.0; встаём в 2.0–2.9 м от стены (достаёт кувалда, дистанция 3.1 м).
+	for zz in [7.4, 7.2, 7.0, 7.6, 6.9, 7.9, 8.0]:
+		for xx in [2.2, -2.2, 3.2, -3.2, 1.2, -1.2, 4.2, -4.2]:
+			player.global_position = Vector3(xx, 0.06, zz)
+			player.velocity = Vector3.ZERO
+			await get_tree().create_timer(0.14).timeout
+			if player.global_position.z > 7.9:
+				continue
+			var hh: Dictionary = player._raycast_dir(hit_dir, 3.1)
+			var hc = hh.get("collider")
+			if hc != null and hc.has_meta("voxel_world"):
+				hit_ok = true
+				found_hit = hh
+				break
+		if hit_ok:
+			break
+	var base_pos := player.global_position
+	player.apply_skins({"hammer": "hammer_classic"})
+	await get_tree().create_timer(0.2).timeout
+	var c0: int = world.voxel.destroyed_house
+	player._apply_hit("hammer", found_hit)
+	await get_tree().create_timer(0.3).timeout
+	var d_classic: int = world.voxel.destroyed_house - c0
+	# Второй удар — по свежему участку стены (отходим в сторону), уже с легендарным скином.
+	player.apply_skins({"hammer": "hammer_legend"})
+	var base2 := base_pos
+	var found_hit2: Dictionary = {}
+	for dx in [1.7, -1.7, 2.6, -2.6, 3.5, -3.5]:
+		# Соседний участок стены в той же плоскости фасада (z = base_pos.z), чтобы не попасть в старую выбоину.
+		player.global_position = Vector3(base_pos.x + dx, 0.06, base_pos.z)
+		player.velocity = Vector3.ZERO
+		await get_tree().create_timer(0.16).timeout
+		var hh2: Dictionary = player._raycast_dir(hit_dir, 3.1)
+		var hc2 = hh2.get("collider")
+		if hc2 != null and hc2.has_meta("voxel_world"):
+			base2 = player.global_position
+			found_hit2 = hh2
+			break
+	var c1: int = world.voxel.destroyed_house
+	if not found_hit2.is_empty():
+		player._apply_hit("hammer", found_hit2)
+	await get_tree().create_timer(0.3).timeout
+	var d_legend: int = world.voxel.destroyed_house - c1
+	print("SKINS hammer hit: wall_found=%s classic=%d legendary=%d base=%s second=%s" % [str(hit_ok), d_classic, d_legend, str(base_pos), str(base2)])
+	await _capture(out_dir + "/skins_game_legend_hammer.png")
+	# витрина: пистолет с легендарным скином (разрывные пули) и его попадание по стене
+	profile.grant_skin("pistol_legend")
+	profile.equip_skin("pistol_legend")
+	profile.loadout = ["pistol", "hammer"]
+	player.apply_loadout(["pistol", "hammer"], profile.owned_streamer_cfg(), profile.tool_levels)
+	player.apply_skins(profile.active_skins())
+	await get_tree().create_timer(0.3).timeout
+	player.tool_view.select_slot(0)
+	await get_tree().create_timer(0.7).timeout
+	print("SKINS secondary: pistol_mech=%s shot_blast_radius=%.2f active=%s" % [player.legend_mech("pistol"), player.legend_param("pistol", "radius", 0.0), tv.active_skin("pistol")])
+	await _capture(out_dir + "/skins_game_legend_pistol.png")
+	print("SKINS done")
 
 
 ## Проверка настроек графики: окно настроек с переключателями, применение каждого пресета на лету
@@ -9791,6 +10934,168 @@ func _pad_hold_tap(btn: int) -> void:
 
 ## Автотест геймпада: раскладки Xbox/PlayStation, иконки, автофокус и навигация в меню,
 ## песочница с геймпада, переключение подсказок и серия ударов при удержании кнопки.
+func _perf_stat(obj: Object, prop: String) -> int:
+	var v = obj.get(prop)
+	return int(v) if v != null else 0
+
+
+## Профилировка оптимизаций (headless): пересборка чанков/коллизий после серии ударов, взрыв,
+## опора, коллайдеры кластеров, сборка чанка земли. Запуск: SB_AUTOTEST=perf.
+func _autotest_perf(_out_dir: String) -> void:
+	profile.prologue_seen = true
+	profile.tutorial_done = true
+	_start_round()
+	stream._donation_timer = 999.0
+	await get_tree().create_timer(0.9).timeout
+	var vw: VoxelWorld = world.voxel
+	# 0) Проверка опоры целого дома (граф 0.25 м): build/loop/hull из SUPPORTDBG и общее время.
+	vw._checking_support = false
+	vw._support_pending = false
+	vw.support_debug = true
+	var tc0 := Time.get_ticks_msec()
+	await vw._check_support()
+	print("PERF support_clean_ms=%d nodes=%d" % [Time.get_ticks_msec() - tc0, vw.link_i.size()])
+	vw.support_debug = false
+	# Подавляем отложенную проверку опоры, чтобы она не попадала в замеры.
+	vw._checking_support = true
+	vw._support_pending = false
+	# 1) Серия ударов кувалдой по стене снаружи.
+	var times: Array = []
+	var tot_ms := 0.0
+	var tot_chunks := 0
+	var tot_cols := 0
+	var tot_faces := 0
+	var tot_removed := 0
+	for i in 8:
+		var t0 := Time.get_ticks_usec()
+		var n: int = vw.carve_tool_impact(Vector3(-1.6 + 0.55 * float(i % 4), 1.15 + 0.5 * float(i / 4), 5.62), 0.36, "hammer", 0.28, 1.0, 1.0, true, true)
+		var dt := float(Time.get_ticks_usec() - t0) / 1000.0
+		times.append("%.1f" % dt)
+		tot_ms += dt
+		tot_removed += n
+		tot_chunks += _perf_stat(vw, "last_rebuild_chunks")
+		tot_cols += _perf_stat(vw, "last_rebuild_collisions")
+		tot_faces += _perf_stat(vw, "last_rebuild_faces")
+		await get_tree().process_frame
+	print("PERF hits=8 removed=%d avg_ms=%.2f chunks_total=%d collisions_total=%d faces_total=%d times=%s" % [tot_removed, tot_ms / 8.0, tot_chunks, tot_cols, tot_faces, str(times)])
+	# 2) Взрыв C4 (сфера воксельной воронки r=2.35*0.7).
+	var t1 := Time.get_ticks_usec()
+	var n2: int = vw.break_sphere(Vector3(2.4, 1.0, 5.62), 2.35 * 0.7, "c4", 0.35, true, false)
+	var dt2 := float(Time.get_ticks_usec() - t1) / 1000.0
+	print("PERF c4_sphere removed=%d carve_ms=%.1f rebuild_chunks=%d rebuild_collisions=%d rebuild_faces=%d rebuild_ms=%.1f" % [n2, dt2, _perf_stat(vw, "last_rebuild_chunks"), _perf_stat(vw, "last_rebuild_collisions"), _perf_stat(vw, "last_rebuild_faces"), float(vw.get("last_rebuild_ms")) if vw.get("last_rebuild_ms") != null else 0.0])
+	# 3) Коллайдеры кластеров: дерево 6×10×6 и рваный завал 12³ (каждый 3-й воксель).
+	var tree_cells := {}
+	for cx in 6:
+		for cy in 10:
+			for cz in 6:
+				tree_cells[Vector3i(300 + cx, cy, 300 + cz)] = VoxelMaterials.Mat.LEAVES
+	var tb: Array = vw._cluster_collider_boxes(tree_cells)
+	var rubble := {}
+	for cx in 12:
+		for cy in 12:
+			for cz in 12:
+				if (cx + cy + cz) % 3 != 0:
+					rubble[Vector3i(320 + cx, cy, 320 + cz)] = VoxelMaterials.Mat.BRICK
+	var rb_boxes: Array = vw._cluster_collider_boxes(rubble)
+	# Огромный рваный завал 80×24×24 (каждый 3-й воксель выбит): жадные боксы переполняются,
+	# включается упрощение коллизий — укрупнённые боксы 4 м (не сотни мелких форм).
+	var mega := {}
+	for cx in 80:
+		for cy in 24:
+			for cz in 24:
+				if (cx + cy + cz) % 3 != 0:
+					mega[Vector3i(400 + cx, cy, 400 + cz)] = VoxelMaterials.Mat.BRICK
+	var tm0 := Time.get_ticks_usec()
+	var mb: Array = vw._cluster_collider_boxes(mega)
+	var tmb := float(Time.get_ticks_usec() - tm0) / 1000.0
+	print("PERF colliders tree_cells=%d boxes=%d | rubble_cells=%d boxes=%d | mega_cells=%d boxes=%d ms=%.1f" % [tree_cells.size(), tb.size(), rubble.size(), rb_boxes.size(), mega.size(), mb.size(), tmb])
+	# 4) Сборка чанка земли.
+	var gt: GroundTerrain = world._ground_terrain
+	if gt != null:
+		var tg0 := Time.get_ticks_usec()
+		gt._rebuild_chunk(Vector2i(7, 7))
+		var gdt := float(Time.get_ticks_usec() - tg0) / 1000.0
+		var sw0 := Time.get_ticks_usec()
+		var sw_res: Dictionary = gt.shatter_world(Vector3(-15.0, 0.2, -15.0), 2.5, 4, 7, false, true)
+		var sw_ms := float(Time.get_ticks_usec() - sw0) / 1000.0
+		print("PERF ground_chunk_ms=%.1f ground_shatter_cells=%d ground_shatter_ms=%.1f" % [gdt, int(sw_res.get("cells", 0)), sw_ms])
+	# 5) Грубая карта укрытий от дождя: пробиваем крышу в самой высокой колонке и проверяем,
+	# что высота укрытия в этой колонке опустилась, а инкрементальное обновление уложилось в бюджет.
+	var hv = world.get("_roof_heights")
+	if hv != null and world.has_method("_update_roof_map"):
+		var heights: PackedFloat32Array = hv
+		var best_i := -1
+		var best_h := 0.0
+		for i in heights.size():
+			if heights[i] > best_h:
+				best_h = heights[i]
+				best_i = i
+		if best_i >= 0 and best_h > 1.0:
+			var rn: int = int(GameWorld.ROOF_N)
+			var ix := best_i % rn
+			var iz := int(best_i / rn)
+			var cw: float = GameWorld.ROOF_SIZE / float(rn)
+			var wx: float = GameWorld.ROOF_ORIGIN.x + (float(ix) + 0.5) * cw
+			var wz: float = GameWorld.ROOF_ORIGIN.y + (float(iz) + 0.5) * cw
+			var nb: int = vw.break_sphere(Vector3(wx, best_h + 0.15, wz), 1.3, "c4", 0.25, false, true)
+			var tu0 := Time.get_ticks_usec()
+			var calls := 0
+			while vw.get("roof_dirty") != null and not (vw.roof_dirty as Dictionary).is_empty() and calls < 4000:
+				world._update_roof_map()
+				calls += 1
+			var tu_ms := float(Time.get_ticks_usec() - tu0) / 1000.0
+			var after_h: float = world._roof_heights[best_i]
+			print("PERF roof col=(%d,%d) before=%.2f after=%.2f removed=%d update_calls=%d update_ms=%.1f" % [ix, iz, best_h, after_h, nb, calls, tu_ms])
+			# Обратный тест: ставим блок сверху в ту же колонку — карта должна поднять укрытие.
+			var blk := Vector3i(int(floor((wx - vw.position.x) / 0.5)), int(floor((best_h + 0.2 - vw.position.y) / 0.5)), int(floor((wz - vw.position.z) / 0.5)))
+			vw.set_cell(blk, VoxelMaterials.Mat.CONCRETE)
+			vw._mark_block_dirty_chunks(blk)
+			vw._rebuild_dirty()
+			var calls2 := 0
+			while not (vw.roof_dirty as Dictionary).is_empty() and calls2 < 4000:
+				world._update_roof_map()
+				calls2 += 1
+			var restored_h: float = world._roof_heights[best_i]
+			vw._clear_block_fine(blk)
+			vw._mark_block_dirty_chunks(blk)
+			vw._rebuild_dirty()
+			var calls3 := 0
+			while not (vw.roof_dirty as Dictionary).is_empty() and calls3 < 4000:
+				world._update_roof_map()
+				calls3 += 1
+			var cleared_h: float = world._roof_heights[best_i]
+			print("PERF roof_place block=%s after=%.2f restored=%.2f cleared=%.2f calls=%d/%d" % [str(blk), after_h, restored_h, cleared_h, calls2, calls3])
+	# 5б) Микробенчмарк сборки чанка 16³ (шахматка 2048 вокселей, все 6 граней видны):
+	# лучший из 4 прогонов; базовые цвета вокселей считаются один раз и далее берутся из кеша.
+	var bm_mat := PackedByteArray()
+	bm_mat.resize(4096)
+	var bm_occ := PackedByteArray()
+	bm_occ.resize(VoxelMesher.OCC * VoxelMesher.OCC * VoxelMesher.OCC)
+	for bmy in 16:
+		for bmz in 16:
+			for bmx in 16:
+				if (bmx + bmy + bmz) % 2 == 0:
+					bm_mat[bmx + 16 * bmz + 256 * bmy] = VoxelMaterials.Mat.BRICK
+					bm_occ[(bmx + 1) + VoxelMesher.OCC * ((bmz + 1) + VoxelMesher.OCC * (bmy + 1))] = 1
+	var bm_cache := PackedColorArray()
+	var bm_best := 1.0e9
+	var bm_res: Dictionary = {}
+	for bm_i in 4:
+		var bm_t0 := Time.get_ticks_usec()
+		bm_res = VoxelMesher.build_chunk(bm_mat, bm_occ, Vector3.ZERO, bm_cache)
+		var bm_dt := float(Time.get_ticks_usec() - bm_t0) / 1000.0
+		bm_cache = bm_res["base_cols"]
+		bm_best = minf(bm_best, bm_dt)
+	print("PERF mesher_chunk voxels=2048 quads=%d best_ms=%.2f" % [int((bm_res["faces"] as PackedVector3Array).size() / 6), bm_best])
+	# 6) Полная проверка опоры (граф 0.25 м): время от старта до конца вместе с перестройкой мира.
+	vw._checking_support = false
+	vw._support_pending = false
+	var ts0 := Time.get_ticks_msec()
+	await vw._check_support()
+	var ts_ms := Time.get_ticks_msec() - ts0
+	print("PERF support_ms=%d nodes=%d dyn=%d unstable_collapsed_cells=%d" % [ts_ms, vw.link_i.size(), vw.dynamic_records.size(), int(vw.get("destroyed_cells_total"))])
+
+
 func _touch_wpos(pos: Vector2) -> Vector2:
 	# Синтетические события подаются как оконные (физические) координаты, а Viewport сам переводит их
 	# в логические координаты канваса (важно для headless с мини-окном и для растяжения на Android).
@@ -10444,14 +11749,66 @@ func _autotest_pad(_out_dir: String) -> void:
 	await get_tree().process_frame
 	var sf_str := vp.gui_get_focus_owner()
 	var shop_r1_ok: bool = _shop_tab == "streamers" and sf_str != null and sf_str == _shop_default_tile() and shop_root.is_ancestor_of(sf_str)
-	# RT -> обратно на инструменты.
+	# R1 ещё раз -> вкладка скинов, фокус на карточке надетого скина.
+	await _pad_tap(JOY_BUTTON_RIGHT_SHOULDER)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var sf_skin := vp.gui_get_focus_owner()
+	var shop_r1b_ok: bool = _shop_tab == "skins" and sf_skin != null and sf_skin == _shop_default_tile() and _shop_skin_cards.has(sf_skin)
+	# D-pad вниз — следующая карточка скина; A — выбрать её, фокус уходит на кнопку действия.
+	await _pad_tap(JOY_BUTTON_DPAD_DOWN)
+	var sf_skin2 := vp.gui_get_focus_owner()
+	var skin_move_ok: bool = sf_skin2 != null and sf_skin2 != sf_skin and _shop_skin_cards.has(sf_skin2)
+	await _pad_tap(JOY_BUTTON_A)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var sf_skin_act := vp.gui_get_focus_owner()
+	var skin_pick_ok: bool = skin_move_ok and _shop_sel_skin != "" and sf_skin_act == _shop_btn_skin_main and _shop_btn_skin_main.visible
+	# Экранная клавиатура кода: с кнопки действия D-pad влево — на последнюю карточку скина, вниз — на поле кода,
+	# A на поле — открыть экранную клавиатуру, буквы кнопками, «ОК» — ввод кода.
+	await _pad_tap(JOY_BUTTON_DPAD_LEFT)
+	await get_tree().process_frame
+	var f_card4 := vp.gui_get_focus_owner()
+	await _pad_tap(JOY_BUTTON_DPAD_DOWN)
+	await get_tree().process_frame
+	var f_code := vp.gui_get_focus_owner()
+	var nav_code_ok: bool = f_card4 == _shop_skin_cards[4] and f_code == _shop_code_edit
+	await _pad_tap(JOY_BUTTON_A)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var kb_open: bool = _shop_keys_root != null and _shop_keys_root.visible
+	var kb_focus_ok: bool = kb_open and _shop_key_buttons.has(vp.gui_get_focus_owner())
+	# Кнопками экранной клавиатуры набираем GREEK (код коктейля Молотова) и жмём «ОК».
+	var word := "GREEK"
+	for i in word.length():
+		var ch := word[i]
+		for kb_any in _shop_key_buttons:
+			var kb := kb_any as Button
+			if kb != null and kb.name == "Key" + ch:
+				kb.grab_focus()
+				await get_tree().process_frame
+				await _pad_tap(JOY_BUTTON_A)
+				break
+	await get_tree().process_frame
+	var buf_ok: bool = _shop_code_buffer == word
+	await _capture(_out_dir + "/pad_skins_code_keyboard.png")
+	var ok_btn := _shop_keys_root.find_child("KeyOk", true, false) as Button
+	if ok_btn != null:
+		ok_btn.grab_focus()
+		await get_tree().process_frame
+		await _pad_tap(JOY_BUTTON_A)
+		await get_tree().process_frame
+	await get_tree().process_frame
+	var kb_closed: bool = _shop_keys_root != null and not _shop_keys_root.visible
+	var pad_code_ok: bool = nav_code_ok and kb_open and kb_focus_ok and buf_ok and kb_closed and profile.owns_skin("molotov_legend") and _shop_sel_skin == "molotov_legend"
+	# RT -> обратно на инструменты (вкладки по кругу: инструменты → стримеры → скины → инструменты).
 	_pad_axis(JOY_AXIS_TRIGGER_RIGHT, 1.0)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_pad_axis(JOY_AXIS_TRIGGER_RIGHT, 0.0)
 	await get_tree().process_frame
 	var shop_rt_ok: bool = _shop_tab == "tools" and vp.gui_get_focus_owner() == _shop_default_tile()
-	# L1 -> стримеры, LT -> инструменты.
+	# L1 -> скины, LT -> стримеры (обратный ход по кругу).
 	await _pad_tap(JOY_BUTTON_LEFT_SHOULDER)
 	await get_tree().process_frame
 	var l1_tab: String = _shop_tab
@@ -10460,12 +11817,12 @@ func _autotest_pad(_out_dir: String) -> void:
 	await get_tree().process_frame
 	_pad_axis(JOY_AXIS_TRIGGER_LEFT, 0.0)
 	await get_tree().process_frame
-	var shop_l_ok: bool = l1_tab == "streamers" and _shop_tab == "tools"
+	var shop_l_ok: bool = l1_tab == "skins" and _shop_tab == "streamers"
 	await _pad_tap(JOY_BUTTON_B)
 	await get_tree().process_frame
 	var shop_close_ok: bool = not shop_root.visible
-	var shop_ok: bool = shop_tile_ok and shop_move_ok and shop_pick_ok and shop_r1_ok and shop_rt_ok and shop_l_ok and shop_close_ok
-	print("PAD shop tile=%s move=%s pick=%s->%s action_focus=%s R1=%s RT=%s L1/LT=%s close_B=%s ok=%s" % [str(shop_tile_ok), str(shop_move_ok), sel_before, _shop_sel_tool, str(sf_act.name) if sf_act != null else "none", str(shop_r1_ok), str(shop_rt_ok), str(shop_l_ok), str(shop_close_ok), str(shop_ok)])
+	var shop_ok: bool = shop_tile_ok and shop_move_ok and shop_pick_ok and shop_r1_ok and shop_r1b_ok and skin_move_ok and skin_pick_ok and pad_code_ok and shop_rt_ok and shop_l_ok and shop_close_ok
+	print("PAD shop tile=%s move=%s pick=%s->%s action_focus=%s R1=%s R1_skins=%s skin_move=%s skin_pick=%s/%s nav_code=%s pad_code(kb=%s,focus=%s,buf=%s,closed=%s,owned=%s) RT=%s L1/LT=%s close_B=%s ok=%s" % [str(shop_tile_ok), str(shop_move_ok), sel_before, _shop_sel_tool, str(sf_act.name) if sf_act != null else "none", str(shop_r1_ok), str(shop_r1b_ok), str(skin_move_ok), str(skin_pick_ok), _shop_sel_skin, str(nav_code_ok), str(kb_open), str(kb_focus_ok), _shop_code_buffer, str(kb_closed), str(profile.owns_skin("molotov_legend")), str(shop_rt_ok), str(shop_l_ok), str(shop_close_ok), str(shop_ok)])
 	ok_all = ok_all and shop_ok
 
 	# 7) Песочница: D-pad ↑ — мастерская, фокус в меню, ползунок и кнопки работают с геймпада.

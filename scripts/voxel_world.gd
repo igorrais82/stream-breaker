@@ -85,7 +85,21 @@ var destroyed_house := 0              # выбитые + обрушенные м
 var destroyed_cells_total := 0
 
 var chunk_nodes: Dictionary = {}      # Vector3i(chunk) -> StaticBody3D
-var dirty_chunks: Dictionary = {}
+var dirty_chunks: Dictionary = {}     # чанки, чью сетку/цвета/AO нужно перестроить
+## Чанки, у которых изменился набор граней (нужна пересборка ConcavePolygonShape3D): только свой чанк
+## и граничные соседи по одной оси; диагональным соседям достаточно перестроить цвет вершин (AO).
+var dirty_collision_chunks: Dictionary = {}
+## Запечённые базовые цвета вокселей чанка (Vector3i -> PackedColorArray 4096): пересчёт цвета
+## (кирпич/доски/кровля/грязь) выполняется один раз, а не при каждой пересборке после удара.
+var chunk_base_cols: Dictionary = {}
+## Грубая карта укрытий от дождя: Vector2i(floor(x/4), floor(z/4)) -> максимальный y задетого вокселя.
+var roof_dirty: Dictionary = {}
+var roof_full_dirty := false
+## Статистика последнего _rebuild_dirty (для профилировки/автотестов).
+var last_rebuild_chunks := 0
+var last_rebuild_collisions := 0
+var last_rebuild_faces := 0
+var last_rebuild_ms := 0.0
 var dynamic_records: Array = []
 var last_break_mats: Dictionary = {}
 var last_carve: Dictionary = {}      # подробности последней резки: tool, count, energy, mats, depth
@@ -121,7 +135,9 @@ var _support_timer_armed := false
 const SUPPORT_MIN_INTERVAL_MS := 120
 ## Большой граф (дом — 40–60 тыс. узлов 0.25 м) обходим порциями по 4000 узлов за кадр,
 ## чтобы проверка опоры не давала длинного фриза: BFS продолжается на следующих кадрах.
-const SUPPORT_SLICE_NODES := 4000
+## Узлов графа опоры за кадр: после ускорения обхода (без словаря visited) 3000 узлов
+## укладываются в ~10 мс на кадр — плавнее для Android при массовом обрушении (45 тыс. узлов за ~15 кадров).
+const SUPPORT_SLICE_NODES := 3000
 var _shape_cache: Dictionary = {}
 var _phys_mat: PhysicsMaterial
 var _fire_accum := 0.0
@@ -229,7 +245,9 @@ func _mark_link_dirty_chunks(lk: Vector3i) -> void:
 	for cx in range(x0, x1 + 1):
 		for cy in range(y0, y1 + 1):
 			for cz in range(z0, z1 + 1):
-				dirty_chunks[Vector3i(cx, cy, cz)] = true
+				var ck := Vector3i(cx, cy, cz)
+				dirty_chunks[ck] = true
+				dirty_collision_chunks[ck] = true
 
 
 func _note_breach_removed(c: Vector3i) -> void:
@@ -239,6 +257,19 @@ func _note_breach_removed(c: Vector3i) -> void:
 	if breach_blocks.has(b):
 		breach_hit_blocks[b] = true
 		breach_pending[b] = true
+
+
+## Сброс запечённого цвета клетки в кеше чанка (если чанк уже строился) — цвет пересчитается при следующей сборке.
+func _invalidate_cell_color(c: Vector3i) -> void:
+	if chunk_base_cols.is_empty():
+		return
+	var cc := _chunk_coord(c)
+	if not chunk_base_cols.has(cc):
+		return
+	var arr: PackedColorArray = chunk_base_cols[cc]
+	var idx := posmod(c.x, CHUNK) + CHUNK * posmod(c.z, CHUNK) + CHUNK * CHUNK * posmod(c.y, CHUNK)
+	arr[idx] = Color(0, 0, 0, 0)
+	chunk_base_cols[cc] = arr
 
 
 func _fill_block(b: Vector3i, mat: int) -> void:
@@ -252,6 +283,7 @@ func _fill_block(b: Vector3i, mat: int) -> void:
 				if not cells.has(c):
 					_inc_link(c)
 				cells[c] = mat
+				_invalidate_cell_color(c)
 
 
 func _clear_block_fine(b: Vector3i) -> void:
@@ -265,6 +297,7 @@ func _clear_block_fine(b: Vector3i) -> void:
 				if cells.has(c):
 					cells.erase(c)
 					_dec_link(c)
+					_invalidate_cell_color(c)
 
 
 ## Заполняет проектный блок 0.5 м (4×4×4 мелких вокселя).
@@ -282,6 +315,7 @@ func set_cell_fine(c: Vector3i, mat: int) -> void:
 	cells[c] = mat
 	if not had:
 		_inc_link(c)
+	_invalidate_cell_color(c)
 
 
 func has_cell_fine(c: Vector3i) -> bool:
@@ -291,6 +325,7 @@ func has_cell_fine(c: Vector3i) -> bool:
 func clear_cell_fine(c: Vector3i) -> void:
 	if cells.erase(c):
 		_dec_link(c)
+		_invalidate_cell_color(c)
 
 
 func clear_cell(c: Vector3i) -> void:
@@ -361,7 +396,17 @@ func _mark_block_dirty_chunks(b: Vector3i) -> void:
 	for cx in range(x0, x1 + 1):
 		for cy in range(y0, y1 + 1):
 			for cz in range(z0, z1 + 1):
-				dirty_chunks[Vector3i(cx, cy, cz)] = true
+				var ck := Vector3i(cx, cy, cz)
+				dirty_chunks[ck] = true
+				dirty_collision_chunks[ck] = true
+				# Блок могли перекрасить (set_cell) — сбрасываем запечённые цвета этого чанка.
+				chunk_base_cols.erase(ck)
+	# Блок 4×4×4 вокселей = ровно одна колонка грубой карты укрытий 0.5 м: пересчитать её высоту
+	# (постройка/снос сверху). Подсказка — верх блока, чтобы скан начал выше новых вокселей.
+	var rk := Vector2i(b.x, b.z)
+	var hint := (b.y + 1) * SUB
+	if hint > int(roof_dirty.get(rk, -1)):
+		roof_dirty[rk] = hint
 
 
 func finalize_initial_build() -> void:
@@ -369,6 +414,11 @@ func finalize_initial_build() -> void:
 	destroyed_cells_total = 0
 	total_house = 0
 	fires.clear()
+	dirty_chunks.clear()
+	dirty_collision_chunks.clear()
+	chunk_base_cols.clear()
+	roof_dirty.clear()
+	roof_full_dirty = false
 	for c_key in cells.keys():
 		var c: Vector3i = c_key
 		if house_blocks.has(_block_of(c)):
@@ -386,9 +436,39 @@ func _chunk_coord(c: Vector3i) -> Vector3i:
 
 
 func _mark_cell_dirty(c: Vector3i) -> void:
-	dirty_chunks[_chunk_coord(c)] = true
-	for d in DIRS:
-		dirty_chunks[_chunk_coord(c + d)] = true
+	# Отсечение невидимой работы: сетка/AO чанка зависят от соседей только на его границе.
+	# Для внутреннего вокселя перестраивается ровно один чанк (2×2×2 м) вместо семи соседних,
+	# а коллизия — только у своего чанка и граничных соседей по одной оси (у диагональных меняется лишь AO-цвет).
+	var cc := _chunk_coord(c)
+	dirty_chunks[cc] = true
+	dirty_collision_chunks[cc] = true
+	var lx := posmod(c.x, CHUNK)
+	var ly := posmod(c.y, CHUNK)
+	var lz := posmod(c.z, CHUNK)
+	if lx != 0 and lx != CHUNK - 1 and ly != 0 and ly != CHUNK - 1 and lz != 0 and lz != CHUNK - 1:
+		pass
+	else:
+		var bx := -1 if lx == 0 else (1 if lx == CHUNK - 1 else 0)
+		var by := -1 if ly == 0 else (1 if ly == CHUNK - 1 else 0)
+		var bz := -1 if lz == 0 else (1 if lz == CHUNK - 1 else 0)
+		var xs: Array = [0, bx] if bx != 0 else [0]
+		var ys: Array = [0, by] if by != 0 else [0]
+		var zs: Array = [0, bz] if bz != 0 else [0]
+		for ox in xs:
+			for oy in ys:
+				for oz in zs:
+					if ox == 0 and oy == 0 and oz == 0:
+						continue
+					var nc := Vector3i(cc.x + int(ox), cc.y + int(oy), cc.z + int(oz))
+					dirty_chunks[nc] = true
+					# Грани меняются только у соседа через общую грань (одна ненулевая ось).
+					if absi(int(ox)) + absi(int(oy)) + absi(int(oz)) == 1:
+						dirty_collision_chunks[nc] = true
+	# Грубая карта укрытий от дождя (0.5 м): отмечаем задетую колонку и её верхнюю точку.
+	var rk := Vector2i(c.x >> 2, c.z >> 2)
+	var prev_y := int(roof_dirty.get(rk, -1))
+	if c.y > prev_y:
+		roof_dirty[rk] = c.y
 
 
 func _create_chunk_node(cc: Vector3i) -> StaticBody3D:
@@ -423,8 +503,14 @@ func _create_chunk_node(cc: Vector3i) -> StaticBody3D:
 func _rebuild_dirty() -> void:
 	if dirty_chunks.is_empty():
 		return
+	var _rb_t0 := Time.get_ticks_usec()
+	var _rb_chunks := 0
+	var _rb_cols := 0
+	var _rb_faces := 0
 	var keys := dirty_chunks.keys()
 	dirty_chunks.clear()
+	var col_dirty := dirty_collision_chunks
+	dirty_collision_chunks = {}
 	for cc_key in keys:
 		var cc: Vector3i = cc_key
 		var bx := cc.x * CHUNK
@@ -441,7 +527,7 @@ func _rebuild_dirty() -> void:
 		for ly in range(-1, CHUNK + 1):
 			var gy := by + ly
 			for lz in range(-1, CHUNK + 1):
-				var gz := bz + lz
+				var gz = bz + lz
 				var occ_row := (lz + 1) + VoxelMesher.OCC * (ly + 1)
 				var inner_ok := ly >= 0 and ly < CHUNK and lz >= 0 and lz < CHUNK
 				for lx in range(-1, CHUNK + 1):
@@ -452,29 +538,44 @@ func _rebuild_dirty() -> void:
 							mat_arr[lx + CHUNK * lz + CHUNK * CHUNK * ly] = int(m)
 							present += 1
 		if present == 0:
+			chunk_base_cols.erase(cc)
 			if chunk_nodes.has(cc):
 				var old_body: StaticBody3D = chunk_nodes[cc]
 				chunk_nodes.erase(cc)
 				old_body.queue_free()
 			continue
-		var res := VoxelMesher.build_chunk(mat_arr, occ, Vector3(cc) * float(CHUNK))
+		var ccache: PackedColorArray = chunk_base_cols.get(cc, PackedColorArray())
+		var res := VoxelMesher.build_chunk(mat_arr, occ, Vector3(cc) * float(CHUNK), ccache)
+		chunk_base_cols[cc] = res["base_cols"]
 		var body: StaticBody3D = chunk_nodes.get(cc)
+		var body_new := false
 		if body == null or not is_instance_valid(body):
 			body = _create_chunk_node(cc)
 			chunk_nodes[cc] = body
+			body_new = true
 		var mi: MeshInstance3D = body.get_node("Opaque")
 		var gi: MeshInstance3D = body.get_node("Glass")
 		var cs: CollisionShape3D = body.get_node("Col")
 		mi.mesh = res["opaque"]
 		gi.mesh = res["glass"]
-		var faces: PackedVector3Array = res["faces"]
-		if faces.is_empty():
-			cs.shape = null
-		else:
-			var shape := ConcavePolygonShape3D.new()
-			shape.backface_collision = true
-			shape.set_faces(faces)
-			cs.shape = shape
+		_rb_chunks += 1
+		_rb_faces += (res["faces"] as PackedVector3Array).size() / 3
+		# Коллизия (тримеш ConcavePolygonShape3D) пересобирается не для каждого перестроенного чанка:
+		# диагональным соседям, у которых изменился только AO-цвет, старая форма оставляется как есть.
+		if body_new or col_dirty.has(cc) or cs.shape == null:
+			var faces: PackedVector3Array = res["faces"]
+			if faces.is_empty():
+				cs.shape = null
+			else:
+				var shape := ConcavePolygonShape3D.new()
+				shape.backface_collision = true
+				shape.set_faces(faces)
+				cs.shape = shape
+				_rb_cols += 1
+	last_rebuild_chunks = _rb_chunks
+	last_rebuild_collisions = _rb_cols
+	last_rebuild_faces = _rb_faces
+	last_rebuild_ms = float(Time.get_ticks_usec() - _rb_t0) / 1000.0
 
 
 func world_to_cell(world_pos: Vector3) -> Vector3i:
@@ -911,6 +1012,10 @@ func apply_snapshot(snap: Dictionary) -> void:
 		new_cells[Vector3i(coords[i * 3], coords[i * 3 + 1], coords[i * 3 + 2])] = int(mats[i])
 	# 3. Грязными помечаем только изменившиеся чанки (и соседние — из-за граней/AO).
 	dirty_chunks.clear()
+	dirty_collision_chunks.clear()
+	chunk_base_cols.clear()
+	roof_dirty.clear()
+	roof_full_dirty = true
 	for c_key in cells.keys():
 		var c: Vector3i = c_key
 		if new_cells.get(c) != cells[c]:
@@ -1006,34 +1111,36 @@ func _sweep_region(lo: Vector3i, hi: Vector3i, margin: int) -> int:
 					box_cells[c] = mat
 	if box_cells.is_empty():
 		return 0
-	var visited: Dictionary = {}
+	# Обход в ширину «выедает» посещённые клетки прямо из box_cells: отдельный словарь visited
+	# не нужен. Материалы для будущего отрыва берём из cells (до удаления они там же).
+	var has_extra := not extra_anchors.is_empty()
 	var floating: Array = []
 	for start_key in box_cells.keys():
 		var start: Vector3i = start_key
-		if visited.has(start):
+		if not box_cells.has(start):
 			continue
-		visited[start] = true
+		box_cells.erase(start)
 		var comp: Array = [start]
 		var anchored := false
 		var qh := 0
 		while qh < comp.size():
 			var cur: Vector3i = comp[qh]
 			qh += 1
-			if cur.y <= 0 or extra_anchors.has(_link_of(cur)):
+			if cur.y <= 0 or (has_extra and extra_anchors.has(_link_of(cur))):
 				anchored = true
 			for dd in DIRS:
 				var n: Vector3i = cur + dd
 				if box_cells.has(n):
-					if not visited.has(n):
-						visited[n] = true
-						comp.append(n)
-				elif cells.has(n):
-					# Гранью примыкает к вокселю за пределами области — прикреплён к конструкции.
-					anchored = true
+					box_cells.erase(n)
+					comp.append(n)
+				elif n.x < bmin.x or n.x > bmax.x or n.y < bmin.y or n.y > bmax.y or n.z < bmin.z or n.z > bmax.z:
+					if cells.has(n):
+						# Гранью примыкает к вокселю за пределами области — прикреплён к конструкции.
+						anchored = true
 		if not anchored and comp.size() <= FLOATER_MAX_CELLS:
 			var dict := {}
 			for cc in comp:
-				dict[cc] = box_cells[cc]
+				dict[cc] = cells.get(cc)
 			floating.append(dict)
 	if floating.is_empty():
 		return 0
@@ -1172,21 +1279,22 @@ func _check_support() -> void:
 	var dbg_t0 := Time.get_ticks_msec()
 	if link_i.size() != block_counts.size():
 		_rebuild_link_index()
-	# Снимок графа: пока идёт пошаговый обход (с паузами на кадры), мир может продолжать разрушаться;
+	# Очередь непосещённых узлов: узел удаляется из словаря в момент попадания в обход, поэтому
+	# отдельный словарь visited не нужен (на 45 тыс. узлов это экономит десятки тысяч вставок и хешей).
+	# Пока идёт пошаговый обход (с паузами на кадры), мир может продолжать разрушаться;
 	# удалённые за это время воксели просто не попадут в выборку при сборе клеток.
-	var counts := link_i.duplicate()
+	var remaining := link_i.duplicate()
 	var dbg_t1 := Time.get_ticks_msec()
 	var dbg_hull_ms := 0
 	var dbg_anchors_max := 0
-	var visited := {}
 	var unstable: Array = []
 	var has_extra := not extra_anchors.is_empty()
-	var slice_budget := SUPPORT_SLICE_NODES if counts.size() > 6000 else 0
-	for ik_start in counts.keys():
+	var slice_budget := SUPPORT_SLICE_NODES if remaining.size() > 6000 else 0
+	for ik_start in remaining.keys():
 		var start: int = ik_start
-		if visited.has(start):
+		if not remaining.has(start):
 			continue
-		visited[start] = true
+		remaining.erase(start)
 		var comp: Array = [start]
 		var anchors: Array = []
 		var qh := 0
@@ -1201,7 +1309,7 @@ func _check_support() -> void:
 				if slice_budget <= 0:
 					slice_budget = SUPPORT_SLICE_NODES
 					await get_tree().process_frame
-			var wi: int = int(counts[cur])
+			var wi: int = int(link_i.get(cur, 0))
 			var cx := (cur & LINK_MASK) - LINK_OFFSET
 			var cy := ((cur >> 15) & LINK_MASK) - LINK_OFFSET
 			var cz := ((cur >> 30) & LINK_MASK) - LINK_OFFSET
@@ -1211,28 +1319,28 @@ func _check_support() -> void:
 			if cy <= 0 or (has_extra and extra_anchors.has(Vector3i(cx, cy, cz))):
 				anchors.append(Vector2(cx, cz))
 			var nk: int = cur + LINK_DX
-			if counts.has(nk) and not visited.has(nk):
-				visited[nk] = true
+			if remaining.has(nk):
+				remaining.erase(nk)
 				comp.append(nk)
 			nk = cur - LINK_DX
-			if counts.has(nk) and not visited.has(nk):
-				visited[nk] = true
+			if remaining.has(nk):
+				remaining.erase(nk)
 				comp.append(nk)
 			nk = cur + LINK_DY
-			if counts.has(nk) and not visited.has(nk):
-				visited[nk] = true
+			if remaining.has(nk):
+				remaining.erase(nk)
 				comp.append(nk)
 			nk = cur - LINK_DY
-			if counts.has(nk) and not visited.has(nk):
-				visited[nk] = true
+			if remaining.has(nk):
+				remaining.erase(nk)
 				comp.append(nk)
 			nk = cur + LINK_DZ
-			if counts.has(nk) and not visited.has(nk):
-				visited[nk] = true
+			if remaining.has(nk):
+				remaining.erase(nk)
 				comp.append(nk)
 			nk = cur - LINK_DZ
-			if counts.has(nk) and not visited.has(nk):
-				visited[nk] = true
+			if remaining.has(nk):
+				remaining.erase(nk)
 				comp.append(nk)
 		if anchors.is_empty():
 			unstable.append({"blocks": comp, "overweight": false, "dir": Vector2.ZERO})
@@ -1255,7 +1363,7 @@ func _check_support() -> void:
 
 	if unstable.is_empty():
 		if support_debug:
-			print("SUPPORTDBG counts=%d build=%dms loop=%dms hull=%dms anchors_max=%d total=%dms" % [counts.size(), dbg_t1 - dbg_t0, Time.get_ticks_msec() - dbg_t1, dbg_hull_ms, dbg_anchors_max, Time.get_ticks_msec() - dbg_t0])
+			print("SUPPORTDBG counts=%d build=%dms loop=%dms hull=%dms anchors_max=%d total=%dms" % [link_i.size(), dbg_t1 - dbg_t0, Time.get_ticks_msec() - dbg_t1, dbg_hull_ms, dbg_anchors_max, Time.get_ticks_msec() - dbg_t0])
 		_checking_support = false
 		if _support_pending:
 			queue_support_check()
@@ -1265,7 +1373,7 @@ func _check_support() -> void:
 	for info in unstable:
 		if bool(info.get("overweight", false)):
 			for b in info["blocks"]:
-				overweight_count += int(counts.get(b, 0))
+				overweight_count += int(link_i.get(b, 0))
 
 	# 2. Собираем мелкие воксели нестабильных компонентов.
 	var block_owner := {}
@@ -1842,10 +1950,26 @@ func _cluster_collider_boxes(cells_dict: Dictionary) -> Array:
 			break
 	if not overflow and remaining.is_empty():
 		return greedy
-	var link_boxes := _cluster_group_boxes(cells_dict, LINK_SUB)
-	if link_boxes.size() <= MAX_CLUSTER_BOXES:
-		return link_boxes
-	return _cluster_group_boxes(cells_dict, SUB)
+	# Сильное разрушение: вместо сотен мелких форм — ограниченное число более крупных боксов
+	# (0.5 м → 1 м → 2 м → 4 м), а для гигантских рваных кластеров (кроны, завалы) — один AABB.
+	# Порог 6000 вокселей сразу начинает с шага 2 м, чтобы не гонять весь кластер по 4 сеткам.
+	var n_cells := cells_dict.size()
+	var divs: Array = [SUB * 4, SUB * 8, SUB * 16] if n_cells > 6000 else [LINK_SUB, SUB, SUB * 2, SUB * 4, SUB * 8]
+	for div in divs:
+		var coarse := _cluster_group_boxes(cells_dict, int(div))
+		if coarse.size() <= MAX_CLUSTER_BOXES:
+			return coarse
+	var lo := Vector3i(0x3fffffff, 0x3fffffff, 0x3fffffff)
+	var hi := Vector3i(-0x3fffffff, -0x3fffffff, -0x3fffffff)
+	for c_key in cells_dict.keys():
+		var c: Vector3i = c_key
+		lo.x = mini(lo.x, c.x)
+		lo.y = mini(lo.y, c.y)
+		lo.z = mini(lo.z, c.z)
+		hi.x = maxi(hi.x, c.x)
+		hi.y = maxi(hi.y, c.y)
+		hi.z = maxi(hi.z, c.z)
+	return [[lo.x, hi.x, lo.y, hi.y, lo.z, hi.z]]
 
 
 func _build_cluster_children(rb: RigidBody3D, cluster_cells: Dictionary, origin: Vector3) -> void:

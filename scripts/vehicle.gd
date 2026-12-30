@@ -97,6 +97,13 @@ var _pad_l3_prev := false
 var _pad_b_prev := false
 var _dyn_cd: Dictionary = {}
 
+# --- Захват физ-пушкой: машина висит на луче, гравитация и колёсный привод отключаются ---
+var phys_held := false
+var phys_frozen := false
+var _phys_target := Vector3.ZERO
+var _phys_vel := Vector3.ZERO
+var _phys_max_speed := 11.0
+
 # Диагностика последнего удара (для тестов и HUD).
 var impact_count := 0
 var last_impact_speed := 0.0
@@ -994,7 +1001,7 @@ func _get_player() -> PlayerController:
 
 
 func can_enter(p: PlayerController) -> bool:
-	if broken or driver != null or p == null or not is_instance_valid(p) or p.dead:
+	if broken or phys_held or driver != null or p == null or not is_instance_valid(p) or p.dead:
 		return false
 	if p.vehicle != null or cells.size() < 24:
 		return false
@@ -1126,6 +1133,10 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	_clock += delta
 	_impact_cd = maxf(0.0, _impact_cd - delta)
+	if phys_held:
+		_phys_process_held(delta)
+		_update_wheels(delta)
+		return
 	_update_ground(delta)
 
 	var fwd_in := 0.0
@@ -1167,6 +1178,91 @@ func _physics_process(delta: float) -> void:
 	_update_wheels(delta)
 	if absf(speed) > 0.6:
 		_check_dynamic_hits(delta)
+
+
+## --- Захват машины физ-пушкой ---
+
+## Можно ли взять машину лучом: только целую и без водителя.
+func phys_can_grab() -> bool:
+	return not broken and driver == null
+
+
+## Захват: машина переходит в режим переноса лучом (без гравитации, проб земли и привода).
+func phys_grab(target: Vector3, max_speed: float = 11.0) -> void:
+	if not phys_can_grab():
+		return
+	phys_held = true
+	phys_frozen = false
+	_phys_target = target
+	_phys_vel = Vector3.ZERO
+	_phys_max_speed = maxf(3.0, max_speed)
+	speed = 0.0
+	steer = 0.0
+	_vy = 0.0
+	_grounded = false
+	if _prompt != null:
+		_prompt.visible = false
+
+
+## Новая точка, куда физ-пушка тянет машину; frozen — удерживать на месте (ПКМ).
+func phys_set_target(target: Vector3, frozen: bool = false) -> void:
+	_phys_target = target
+	if frozen and not phys_frozen:
+		_phys_vel = Vector3.ZERO
+	phys_frozen = frozen
+
+
+## Переключить заморозку на весу; возвращает новое состояние.
+func phys_toggle_freeze() -> bool:
+	phys_frozen = not phys_frozen
+	if phys_frozen:
+		_phys_vel = Vector3.ZERO
+	return phys_frozen
+
+
+## Отпускание: машина падает; вертикальный импульс и продольная скорость от броска сохраняются.
+func phys_release(throw_velocity: Vector3 = Vector3.ZERO) -> void:
+	if not phys_held:
+		return
+	phys_held = false
+	phys_frozen = false
+	var rel := _phys_vel + throw_velocity
+	_phys_vel = Vector3.ZERO
+	var fwd := -global_transform.basis.z
+	fwd.y = 0.0
+	if fwd.length_squared() > 0.0001:
+		fwd = fwd.normalized()
+		speed = clampf(rel.dot(fwd) * 0.55, -14.0, 16.0)
+	else:
+		speed = 0.0
+	_vy = clampf(rel.y * 0.6, -14.0, 10.0)
+	_grounded = false
+	rotation.x = 0.0
+	rotation.z = 0.0
+
+
+func _phys_process_held(delta: float) -> void:
+	speed = 0.0
+	steer = 0.0
+	if phys_frozen:
+		_phys_vel = Vector3.ZERO
+		rotation.x = lerpf(rotation.x, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+		rotation.z = lerpf(rotation.z, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+		return
+	var to_target := _phys_target - global_position
+	var want := to_target * 9.0
+	if want.length() > _phys_max_speed:
+		want = want.normalized() * _phys_max_speed
+	_phys_vel = _phys_vel.lerp(want, clampf(delta * 11.0, 0.0, 1.0))
+	var motion := _phys_vel * delta
+	if motion.length_squared() > 0.0000000001:
+		var col := move_and_collide(motion)
+		if col != null:
+			_phys_vel = _phys_vel.slide(col.get_normal()) * 0.55
+	# Лёгкий крен и тангаж от скорости переноса: машина ощущается тяжёлой и «болтается» на луче.
+	var lv := global_transform.basis.inverse() * _phys_vel
+	rotation.x = lerpf(rotation.x, clampf(-lv.z * 0.02, -0.13, 0.13), clampf(delta * 5.0, 0.0, 1.0))
+	rotation.z = lerpf(rotation.z, clampf(lv.x * 0.022, -0.11, 0.11), clampf(delta * 5.0, 0.0, 1.0))
 
 
 ## Шины крутятся по реально пройденному пути (угол = путь / радиус), передние колёса поворачиваются
@@ -1893,6 +1989,8 @@ func _break_down(tool: String, dir_world: Vector3) -> void:
 	if broken:
 		return
 	broken = true
+	if phys_held:
+		phys_release(Vector3.ZERO)
 	if driver != null and is_instance_valid(driver):
 		driver.exit_vehicle()
 	for i in 4:

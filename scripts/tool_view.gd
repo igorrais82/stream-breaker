@@ -65,6 +65,14 @@ var _roots: Dictionary = {}
 var _rest: Dictionary = {}
 var _probes: Dictionary = {}
 var _mats: Dictionary = {}
+# Скины инструментов: {tool_id: skin_id}; узлы накладок и эффектов (свет + парящие искры).
+var skins: Dictionary = {}
+var _skin_nodes: Dictionary = {}
+var _skin_fx: Dictionary = {}
+var _skin_active: Dictionary = {}
+const SKIN_MAT_KEYS := {
+	"drill": ["drill", "drill_bit"], "pistol": ["pistol", "pistol_slide"], "jack": ["jack", "jack_ram"],
+}
 var _drill_bit: Node3D
 var _pistol_slide: Node3D
 var _jack_ram: Node3D
@@ -116,11 +124,156 @@ func _ready() -> void:
 	_build_jammer()
 	_build_fx()
 	_hide_all()
+	_apply_all_skins()
 	# Модели инструментов дополнительно попадают на слой 3 (бит 4): его подсвечивает
 	# мягкая лампа у камеры (player.gd), чтобы тёмный металл не сливался с ночным фоном.
 	for mi in find_children("*", "MeshInstance3D", true, false):
 		var mesh_i := mi as MeshInstance3D
 		mesh_i.layers = 1 | 4
+
+
+# ====================================================================== СКИНЫ
+
+## Назначает скины инструментам: {tool_id: skin_id}. Можно вызывать до _ready (запомнит и применит после сборки).
+func set_skins(new_skins: Dictionary) -> void:
+	skins = {}
+	for k in new_skins.keys():
+		var tid := str(k)
+		var sid := str(new_skins[k])
+		if _roots.has(tid) and ToolSkins.is_valid(sid) and str(ToolSkins.skin(sid).get("tool", "")) == tid:
+			skins[tid] = sid
+	if not _roots.is_empty():
+		_apply_all_skins()
+
+
+## Скин, реально надетый на инструмент (с учётом подмены на классику при неизвестном id).
+func active_skin(tool_id: String) -> String:
+	return str(_skin_active.get(tool_id, ToolSkins.starter_id(tool_id)))
+
+
+func _apply_all_skins() -> void:
+	for id in _roots.keys():
+		_apply_skin(str(id))
+
+
+## Применяет скин к инструменту: перекраска материалов (без пересборки базовой модели),
+## воксельные накладки (изменение модели) и эффекты эпического/легендарного скинов.
+func _apply_skin(tool_id: String) -> void:
+	var root := _roots.get(tool_id) as Node3D
+	if root == null:
+		return
+	var sid := str(skins.get(tool_id, ToolSkins.starter_id(tool_id)))
+	if not ToolSkins.is_valid(sid) or str(ToolSkins.skin(sid).get("tool", "")) != tool_id:
+		sid = ToolSkins.starter_id(tool_id)
+	var sd: Dictionary = ToolSkins.skin(sid)
+	_skin_active[tool_id] = sid
+	for key in (SKIN_MAT_KEYS.get(tool_id, [tool_id]) as Array):
+		var mats = _mats.get(key, {})
+		if mats is Dictionary:
+			ToolSkins.recolor_materials(mats, sd)
+	# Старые накладки и эффекты убираем.
+	var old = _skin_nodes.get(tool_id)
+	if old is Array:
+		for n in old:
+			if n != null and is_instance_valid(n):
+				var on := n as Node
+				if on.get_parent() != null:
+					on.get_parent().remove_child(on)
+				on.queue_free()
+	elif old != null and is_instance_valid(old):
+		(old as Node).queue_free()
+	_skin_nodes.erase(tool_id)
+	_skin_fx.erase(tool_id)
+	var created: Array = []
+	# Новые воксельные накладки.
+	var addon := ToolSkins.build_addon_node(sd, root)
+	if addon != null:
+		created.append(addon)
+		for mi in addon.find_children("*", "MeshInstance3D", true, false):
+			(mi as MeshInstance3D).layers = 1 | 4
+	if bool(sd.get("fx", false)):
+		created.append(_ensure_skin_fx(tool_id, root, sd))
+	_skin_nodes[tool_id] = created
+
+
+## Габариты базовой модели инструмента в локальных координатах корня (для центра эффектов).
+func _root_bounds(root: Node3D) -> AABB:
+	var bounds := AABB()
+	var has := false
+	for ch in root.get_children():
+		if ch is MeshInstance3D:
+			var mi := ch as MeshInstance3D
+			if mi.mesh == null:
+				continue
+			var rel := root.global_transform.affine_inverse() * mi.global_transform
+			var b: AABB = rel * mi.get_aabb()
+			if not has:
+				bounds = b
+				has = true
+			else:
+				bounds = bounds.merge(b)
+	return bounds
+
+
+## Эффекты эпического и легендарного скинов: мягкий пульсирующий свет и парящие светящиеся искры,
+## вращающиеся вокруг инструмента (обновляются в _process).
+func _ensure_skin_fx(tool_id: String, root: Node3D, sd: Dictionary) -> Node3D:
+	var glow: Color = sd.get("glow_color", Color.WHITE)
+	var rarity := int(sd.get("rarity", 0))
+	var bounds := _root_bounds(root)
+	var center: Vector3 = bounds.get_center() if bounds.size.length() > 0.001 else Vector3.ZERO
+	var radius: float = maxf(0.16, bounds.size.length() * 0.5)
+	var fx_root := Node3D.new()
+	fx_root.name = "SkinFx"
+	root.add_child(fx_root)
+	var light := OmniLight3D.new()
+	light.name = "SkinLight"
+	light.light_color = glow
+	light.light_energy = 0.9
+	light.omni_range = maxf(0.9, radius * 3.0)
+	light.omni_attenuation = 1.5
+	light.shadow_enabled = false
+	light.position = center
+	fx_root.add_child(light)
+	var orbit := Node3D.new()
+	orbit.name = "SkinOrbit"
+	orbit.position = center
+	fx_root.add_child(orbit)
+	var count := 3 if rarity >= 3 else 2
+	var orbit_r := radius * 0.62 + 0.08
+	for i in count:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var sz := 0.032 if i % 2 == 0 else 0.022
+		bm.size = Vector3(sz, sz, sz)
+		var sm := StandardMaterial3D.new()
+		sm.albedo_color = glow
+		sm.emission_enabled = true
+		sm.emission = glow
+		sm.emission_energy_multiplier = 3.4 if rarity >= 3 else 2.6
+		sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bm.material = sm
+		mi.mesh = bm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ang := TAU * float(i) / float(count)
+		mi.position = Vector3(cos(ang) * orbit_r, sin(ang * 2.0) * 0.03, sin(ang) * orbit_r * 0.7)
+		orbit.add_child(mi)
+	_skin_fx[tool_id] = {"orbit": orbit, "light": light, "base": 0.9 if rarity < 3 else 1.15, "speed": 1.7 if count == 2 else 2.3, "t": 0.4 + float(tool_id.length()) * 0.37}
+	return fx_root
+
+
+## Анимация эффектов скинов (вызывается из _process).
+func _update_skin_fx(delta: float) -> void:
+	for tid in _skin_fx.keys():
+		var fx: Dictionary = _skin_fx[tid]
+		fx["t"] = float(fx["t"]) + delta
+		var orbit = fx.get("orbit")
+		if orbit != null and is_instance_valid(orbit):
+			(orbit as Node3D).rotation.y = float(fx["t"]) * float(fx["speed"])
+			(orbit as Node3D).rotation.z = sin(float(fx["t"]) * 0.7) * 0.25
+		var light = fx.get("light")
+		if light != null and is_instance_valid(light):
+			(light as OmniLight3D).light_energy = float(fx["base"]) * (0.8 + 0.2 * sin(float(fx["t"]) * 3.1))
 
 
 ## Тело игрока (исключается из запросов коллизии инструмента).
@@ -1558,6 +1711,7 @@ func _weight_of(id: String) -> float:
 
 func _process(delta: float) -> void:
 	_idle_time += delta
+	_update_skin_fx(delta)
 	if _grounded and _speed_ratio > 0.05:
 		_motion_time += delta * (3.0 + _speed_ratio * 7.2)
 	# Инерция обзора (пружина: тяжёлый инструмент догоняет камеру с запозданием).

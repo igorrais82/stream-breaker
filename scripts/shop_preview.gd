@@ -11,6 +11,9 @@ var _streamer_stage: Node3D
 var _tool_view: ToolView
 var _streamer: MenuStreamer
 var _jetpack_model: Node3D
+var _jetpack_mats: Dictionary = {}
+var _jetpack_skin_nodes: Array = []
+var _skin_id := ""
 var _mode := "tool"
 var _tool_id := ""
 var _angle := 0.4
@@ -210,14 +213,66 @@ func _make_jetpack_model() -> Node3D:
 		v.put(k, 18, 0, ToolVox.RUBBER)
 	# Рукоятка сверху.
 	v.box(-1, 0, 18, 18, -2, 1, ToolVox.PLASTIC)
-	v.build(root, "JetpackVox")
+	_jetpack_mats = v.build(root, "JetpackVox")
 	return root
 
 
-func show_tool(tool_id: String) -> void:
+## Скин джетпака на витрине (в руках модели нет, поэтому скин показывается только здесь):
+## перекраска материалов, воксельные накладки и эффекты эпического/легендарного скинов.
+func _apply_jetpack_skin(skin_id: String) -> void:
+	if _jetpack_model == null:
+		return
+	var sid := skin_id
+	if not ToolSkins.is_valid(sid) or str(ToolSkins.skin(sid).get("tool", "")) != "jetpack":
+		sid = ToolSkins.starter_id("jetpack")
+	var sd: Dictionary = ToolSkins.skin(sid)
+	ToolSkins.recolor_materials(_jetpack_mats, sd)
+	for n in _jetpack_skin_nodes:
+		if n != null and is_instance_valid(n):
+			(n as Node).queue_free()
+	_jetpack_skin_nodes.clear()
+	var addon := ToolSkins.build_addon_node(sd, _jetpack_model)
+	if addon != null:
+		_jetpack_skin_nodes.append(addon)
+	if bool(sd.get("fx", false)):
+		var glow: Color = sd.get("glow_color", Color.WHITE)
+		var rarity := int(sd.get("rarity", 0))
+		var fx_root := Node3D.new()
+		fx_root.name = "JetpackSkinFx"
+		_jetpack_model.add_child(fx_root)
+		_jetpack_skin_nodes.append(fx_root)
+		var light := OmniLight3D.new()
+		light.light_color = glow
+		light.light_energy = 1.6 if rarity >= 3 else 1.1
+		light.omni_range = 2.6
+		light.omni_attenuation = 1.3
+		light.position = Vector3(0.0, 0.28, 0.03)
+		fx_root.add_child(light)
+		var count := 3 if rarity >= 3 else 2
+		for i in count:
+			var mi := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			var sz := 0.022 if i % 2 == 0 else 0.016
+			bm.size = Vector3(sz, sz, sz)
+			var sm := StandardMaterial3D.new()
+			sm.albedo_color = glow
+			sm.emission_enabled = true
+			sm.emission = glow
+			sm.emission_energy_multiplier = 3.0
+			sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			bm.material = sm
+			mi.mesh = bm
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var ang := TAU * float(i) / float(count) + 0.6
+			mi.position = Vector3(cos(ang) * 0.46, 0.18 + sin(ang * 2.0) * 0.12, sin(ang) * 0.3 + 0.12)
+			fx_root.add_child(mi)
+
+
+func show_tool(tool_id: String, skin_id: String = "") -> void:
 	_ensure_built()
 	_mode = "tool"
 	_tool_id = tool_id
+	_skin_id = skin_id
 	_streamer_stage.visible = false
 	_tool_stage.visible = true
 	for k in _tool_view._roots.keys():
@@ -225,10 +280,12 @@ func show_tool(tool_id: String) -> void:
 	_jetpack_model.visible = false
 	_current_root = null
 	if tool_id == "jetpack":
+		_apply_jetpack_skin(skin_id)
 		_jetpack_model.visible = true
 		_current_root = _jetpack_model
 		_base_basis = _jetpack_model.transform.basis
 	else:
+		_tool_view.set_skins({tool_id: skin_id})
 		var root := _tool_view._roots.get(tool_id) as Node3D
 		if root == null:
 			return

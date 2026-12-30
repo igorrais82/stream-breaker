@@ -190,6 +190,16 @@ var _sun: DirectionalLight3D
 var _fill_light: DirectionalLight3D
 var _rain_mm: MultiMeshInstance3D
 var _rain_mat: ShaderMaterial
+# Грубая карта укрытий от дождя (как в Teardown): 2D-сетка высот 0.5 м на 64×64 м вместо рейкастов
+# на каждую каплю. Обновляется инкрементально (до 12 колонок 0.5 м за кадр) по dirty-списку воксельного мира.
+const ROOF_N := 128
+const ROOF_ORIGIN := Vector2(-32.0, -32.0)
+const ROOF_SIZE := 64.0
+const ROOF_MAX_H := 48.0
+const ROOF_UPDATE_BUDGET := 12
+var _roof_heights := PackedFloat32Array()
+var _roof_img: Image
+var _roof_tex: ImageTexture
 # Песочница: ручное время суток, дождь и туман (поверх пресета графики).
 var _sky_mat: ShaderMaterial
 var _dome_mat: ShaderMaterial
@@ -221,6 +231,13 @@ const MAX_DEBRIS_BODIES := 330
 var c4_charges: Array = []
 var c4_radius_mult := 1.0
 var c4_power_mult := 1.0
+# Легендарные скины взрывчатки (выставляет player._apply_legend_world()): множители радиуса и поджог после взрыва.
+var legend_c4_mult := 1.0
+var legend_c4_fire := false
+var legend_grenade_mult := 1.0
+var legend_grenade_fire := false
+var legend_molotov_mult := 1.0
+var legend_rpg_fire := false
 var _fire_mm: MultiMeshInstance3D
 var _fire_lights: Array[OmniLight3D] = []
 var _dfx: DestructionFx
@@ -2074,35 +2091,117 @@ func _setup_backdrop_and_weather() -> void:
 
 ## Карта высот крыш для дождя: для каждой колонки 0.25×0.25 м в квадрате ±24 м вокруг центра карты
 ## хранится верхняя точка вокселей (крыши, перекрытия, навесы, кроны). R-канал текстуры = высота / 32 м.
+func _fill_roof_image() -> void:
+	var n := ROOF_N
+	if _roof_img == null or _roof_img.get_width() != n:
+		_roof_img = Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var inv_h := 1.0 / ROOF_MAX_H
+	for iz in n:
+		var row := iz * n
+		for ix in n:
+			var v := clampf(_roof_heights[row + ix] * inv_h, 0.0, 1.0)
+			_roof_img.set_pixel(ix, iz, Color(v, 0.0, 0.0, 1.0))
+	if _roof_tex == null:
+		_roof_tex = ImageTexture.create_from_image(_roof_img)
+	else:
+		_roof_tex.update(_roof_img)
+
+
+func _rebuild_roof_map() -> void:
+	var n := ROOF_N
+	var cell_w := ROOF_SIZE / float(n)
+	_roof_heights.resize(n * n)
+	_roof_heights.fill(0.0)
+	if voxel != null:
+		var base := voxel.position
+		var inv_cell := 1.0 / cell_w
+		for key in voxel.cells.keys():
+			var m: int = int(voxel.cells[key])
+			if m == VoxelMaterials.Mat.BARK or m == VoxelMaterials.Mat.FENCE or m == VoxelMaterials.Mat.CHAR:
+				continue
+			var c: Vector3i = key
+			var top: float = base.y + float(c.y + 1) * 0.125
+			var wx := base.x + (float(c.x) + 0.5) * 0.125
+			var wz := base.z + (float(c.z) + 0.5) * 0.125
+			var ix := int(floor((wx - ROOF_ORIGIN.x) * inv_cell))
+			var iz := int(floor((wz - ROOF_ORIGIN.y) * inv_cell))
+			if ix < 0 or ix >= n or iz < 0 or iz >= n:
+				continue
+			var idx := iz * n + ix
+			if top > _roof_heights[idx]:
+				_roof_heights[idx] = top
+	_fill_roof_image()
+
+
 func _build_roof_texture() -> ImageTexture:
-	var n := 192
-	var half := 24.0
-	var cell := (half * 2.0) / float(n)
-	var max_h := 32.0
-	var heights := PackedFloat32Array()
-	heights.resize(n * n)
-	heights.fill(0.0)
+	if map_id == "tutorial" or map_id == "boeing":
+		var dummy := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+		dummy.fill(Color(0, 0, 0, 1))
+		_roof_img = null
+		_roof_heights = PackedFloat32Array()
+		_roof_tex = ImageTexture.create_from_image(dummy)
+		return _roof_tex
+	_rebuild_roof_map()
+	return _roof_tex
+
+
+## Инкрементальное обновление карты укрытий: после разрушения пересчитываются только задетые
+## вокселями колонки 0.5×0.5 м (дождь снова идёт в пробоины и перестаёт лить под целой крышей).
+func _update_roof_map() -> void:
+	if voxel == null or _roof_img == null or _roof_heights.is_empty():
+		return
+	if voxel.roof_full_dirty:
+		voxel.roof_full_dirty = false
+		voxel.roof_dirty.clear()
+		_rebuild_roof_map()
+		return
+	if voxel.roof_dirty.is_empty():
+		return
+	var n := ROOF_N
+	var cell_w := ROOF_SIZE / float(n)
 	var base := voxel.position
-	for key in voxel.cells.keys():
-		var m: int = int(voxel.cells[key])
-		if m == VoxelMaterials.Mat.BARK or m == VoxelMaterials.Mat.FENCE or m == VoxelMaterials.Mat.CHAR:
-			continue
-		var c: Vector3i = key
-		var top: float = base.y + float(c.y + 1) * 0.125
-		var ix := int(floor((base.x + (float(c.x) + 0.5) * 0.125 + half) / cell))
-		var iz := int(floor((base.z + (float(c.z) + 0.5) * 0.125 + half) / cell))
+	var cells := voxel.cells
+	var processed := 0
+	var changed := false
+	for key in voxel.roof_dirty.keys():
+		if processed >= ROOF_UPDATE_BUDGET:
+			break
+		processed += 1
+		var hint_y := int(voxel.roof_dirty[key])
+		voxel.roof_dirty.erase(key)
+		var kk: Vector2i = key
+		var ix := int(floor((base.x + (float(kk.x) + 0.5) * 0.5 - ROOF_ORIGIN.x) / cell_w))
+		var iz := int(floor((base.z + (float(kk.y) + 0.5) * 0.5 - ROOF_ORIGIN.y) / cell_w))
 		if ix < 0 or ix >= n or iz < 0 or iz >= n:
 			continue
 		var idx := iz * n + ix
-		if top > heights[idx]:
-			heights[idx] = top
-	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
-	for iz in n:
-		for ix in n:
-			var hh := heights[iz * n + ix]
-			var v := clampf(hh / max_h, 0.0, 1.0)
-			img.set_pixel(ix, iz, Color(v, 0.0, 0.0, 1.0))
-	return ImageTexture.create_from_image(img)
+		var old_h := _roof_heights[idx]
+		# Скан начинается выше и прежней крыши, и подсказки dirty-списка (поставленный сверху блок).
+		var y_hi := clampi(maxi(int(ceil((old_h - base.y) / 0.125)) + 1, hint_y + 1), 0, 383)
+		var best := 0.0
+		var cx0 := kk.x * 4
+		var cz0 := kk.y * 4
+		for dz in 4:
+			for dx in 4:
+				var bx := cx0 + dx
+				var bz := cz0 + dz
+				var y := y_hi
+				while y >= 0:
+					var mm = cells.get(Vector3i(bx, y, bz))
+					if mm != null:
+						var mi: int = int(mm)
+						if mi != VoxelMaterials.Mat.BARK and mi != VoxelMaterials.Mat.FENCE and mi != VoxelMaterials.Mat.CHAR:
+							var top := base.y + float(y + 1) * 0.125
+							if top > best:
+								best = top
+							break
+					y -= 1
+		if not is_equal_approx(old_h, best):
+			_roof_heights[idx] = best
+			_roof_img.set_pixel(ix, iz, Color(clampf(best / ROOF_MAX_H, 0.0, 1.0), 0.0, 0.0, 1.0))
+			changed = true
+	if changed and _roof_tex != null:
+		_roof_tex.update(_roof_img)
 
 
 func _build_rain() -> void:
@@ -2125,7 +2224,7 @@ func _build_rain() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
 	mat.set_shader_parameter("roof_tex", roof_tex)
-	mat.set_shader_parameter("roof_rect", Vector4(-24.0, -24.0, 48.0, 32.0))
+	mat.set_shader_parameter("roof_rect", Vector4(ROOF_ORIGIN.x, ROOF_ORIGIN.y, ROOF_SIZE, ROOF_MAX_H))
 	mat.set_shader_parameter("rain_origin", Vector3(0.0, 2.4, 6.0))
 	_rain_mat = mat
 	_rain_mm = MultiMeshInstance3D.new()
@@ -2155,6 +2254,7 @@ func _process(delta: float) -> void:
 		_sky_dome.global_position = _active_camera_position()
 	if _cam_ref != null and is_instance_valid(_cam_ref) and _rain_mat != null and _rain_mm != null and _rain_mm.visible:
 		_rain_mat.set_shader_parameter("rain_origin", _cam_ref.global_position)
+	_update_roof_map()
 	for c in _clouds:
 		var n: Node3D = c["node"]
 		n.position.x += float(c["speed"]) * delta
@@ -2425,7 +2525,10 @@ func _run_c4_sequence(positions: Array[Vector3], seq_id: int) -> void:
 	for i in positions.size():
 		if not is_inside_tree() or seq_id != _c4_sequence or voxel == null:
 			return
-		_explode_at(positions[i], C4_RADIUS * c4_radius_mult, C4_POWER * c4_power_mult, "c4")
+		var r_c4: float = C4_RADIUS * c4_radius_mult * legend_c4_mult
+		_explode_at(positions[i], r_c4, C4_POWER * c4_power_mult, "c4")
+		if legend_c4_fire:
+			_ignite_after_explosion(positions[i], r_c4)
 		if i < positions.size() - 1:
 			await get_tree().create_timer(0.075).timeout
 
@@ -2513,7 +2616,7 @@ func _make_rocket_visual() -> Node3D:
 	return root
 
 
-func fire_rocket(origin: Vector3, dir: Vector3, radius: float, power: float, speed: float = ROCKET_SPEED) -> void:
+func fire_rocket(origin: Vector3, dir: Vector3, radius: float, power: float, speed: float = ROCKET_SPEED, ignite: bool = false) -> void:
 	if OS.get_environment("SB_DEBUG_ROCKET") == "1":
 		print("FIRE_ROCKET t=%d fx_root=%s voxel=%s paused=%s in_tree=%s" % [Time.get_ticks_msec(), str(_fx_root != null), str(voxel != null), str(get_tree().paused), str(is_inside_tree())])
 	if _fx_root == null or voxel == null:
@@ -2534,7 +2637,7 @@ func fire_rocket(origin: Vector3, dir: Vector3, radius: float, power: float, spe
 		if _plane_point_aboard(origin):
 			carrier = true
 			vel += _plane_world_velocity()
-	_rockets.append({"node": node, "pos": origin, "dir": d, "speed": speed, "life": 3.0, "radius": radius, "power": power, "trail": 0.0, "vel": vel, "carrier": carrier})
+	_rockets.append({"node": node, "pos": origin, "dir": d, "speed": speed, "life": 3.0, "radius": radius, "power": power, "trail": 0.0, "vel": vel, "carrier": carrier, "ignite": ignite})
 	Sfx.play("rocket_launch", -1.0, 1.0, 0.06, 0.05)
 	Events.camera_shake.emit(0.22)
 
@@ -2620,6 +2723,8 @@ func _update_rockets(delta: float) -> void:
 			node.queue_free()
 			if voxel != null:
 				_explode_at(ex, float(rec["radius"]), float(rec["power"]), "rpg")
+				if bool(rec.get("ignite", false)):
+					_ignite_after_explosion(ex, float(rec["radius"]))
 			continue
 		rec["pos"] = new_pos
 		node.global_position = new_pos
@@ -2832,7 +2937,10 @@ func _update_thrown(delta: float) -> void:
 			if float(rec["fuse"]) <= 0.0:
 				node.queue_free()
 				_thrown.remove_at(i)
-				_explode_at(next, 4.0, 8.0, "c4")
+				var r_gr: float = 4.0 * legend_grenade_mult
+				_explode_at(next, r_gr, 8.0, "c4")
+				if legend_grenade_fire:
+					_ignite_after_explosion(next, r_gr)
 		elif float(rec["age"]) > 4.0:
 			_break_molotov(next, Vector3.UP)
 			node.queue_free()
@@ -2848,9 +2956,19 @@ func _break_molotov(pos: Vector3, normal: Vector3) -> void:
 		var vw: VoxelWorld = fw
 		if vw.cells.is_empty():
 			continue
-		vw.ignite_rays(pos + Vector3.UP * 0.35, 3.6, 130)
+		vw.ignite_rays(pos + Vector3.UP * 0.35, 3.6 * legend_molotov_mult, 130)
 		# Дополнительный поджог чуть выше — чтобы огонь цеплял стены и мебель, а не только пол.
-		vw.ignite_rays(pos + Vector3.UP * 1.1, 2.6, 70)
+		vw.ignite_rays(pos + Vector3.UP * 1.1, 2.6 * legend_molotov_mult, 70)
+
+
+## Легендарные скины взрывчатки: после взрыва поджигает горючее вокруг (C-4 «Антиматерия», РПГ «Солнечный удар», граната «Святая граната»).
+func _ignite_after_explosion(pos: Vector3, radius: float) -> void:
+	for fw in _fire_worlds():
+		var vw: VoxelWorld = fw
+		if vw.cells.is_empty():
+			continue
+		vw.ignite_rays(pos + Vector3.UP * 0.4, radius * 0.9 + 1.0, 90)
+		vw.ignite_rays(pos + Vector3.UP * 1.2, radius * 0.6 + 0.8, 55)
 
 
 func _explode_at(pos: Vector3, radius: float, power: float, tool: String) -> void:
@@ -7553,6 +7671,10 @@ func _plane_break_apart(xf: Transform3D, crash_vel: Vector3, impact_speed: float
 	pv.link_i.clear()
 	pv.fires.clear()
 	pv.dirty_chunks.clear()
+	pv.dirty_collision_chunks.clear()
+	pv.chunk_base_cols.clear()
+	pv.roof_dirty.clear()
+	pv.roof_full_dirty = true
 	pv.breach_hit_blocks.clear()
 	pv.breach_pending.clear()
 	pv.destroyed_house = maxi(pv.total_house, pv.destroyed_house)

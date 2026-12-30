@@ -344,10 +344,10 @@ func stop() -> void:
 ## Глушилка: эфир замолкает на 10 секунд, активное задание доната сбрасывается (деньги за донат
 ## уже зачислены при его приходе и остаются игроку), новые донаты в это время не приходят.
 ## Возвращает true, если было сброшено активное задание.
-func apply_jammer() -> bool:
+func apply_jammer(duration: float = 10.0) -> bool:
 	if not active:
 		return false
-	_jam_time = 10.0
+	_jam_time = maxf(1.0, duration)
 	var had_task := not active_donation.is_empty()
 	if had_task:
 		var d := active_donation.duplicate(true)

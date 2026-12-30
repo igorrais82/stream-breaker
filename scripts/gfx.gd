@@ -73,6 +73,27 @@ func _ready() -> void:
 	if DisplayServer.get_name() == "headless":
 		renderer_name = str(ProjectSettings.get_setting("rendering/renderer/rendering_method", renderer_name))
 	supports_advanced = renderer_name == "forward_plus"
+	apply_viewport_scale()
+
+
+## Масштаб внутреннего 3D-разрешения. На ПК — 1.0 (нативно); на Android/iOS 3D-картинка рендерится
+## в пониженном разрешении и растягивается билинейно (интерфейс остаётся чётким): это главный выигрыш
+## по fill-rate на мобильных GPU. НИЗКИЕ 0.68 · СРЕДНИЕ 0.78 · ВЫСОКИЕ 0.88 · УЛЬТРА 1.0.
+func apply_viewport_scale() -> void:
+	var loop := Engine.get_main_loop()
+	if loop == null or not (loop is SceneTree):
+		return
+	var vp: Viewport = (loop as SceneTree).root
+	if vp == null:
+		return
+	var mobile := OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("ios")
+	if not mobile:
+		if not is_equal_approx(vp.scaling_3d_scale, 1.0):
+			vp.scaling_3d_scale = 1.0
+		return
+	var scales := [0.68, 0.78, 0.88, 1.0]
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = float(scales[clampi(quality, 0, scales.size() - 1)])
 
 
 func preset(level: int = -1) -> Dictionary:
@@ -86,6 +107,7 @@ func level_name(level: int = -1) -> String:
 
 func set_quality(level: int) -> void:
 	quality = clampi(level, 0, PRESETS.size() - 1)
+	apply_viewport_scale()
 
 
 func particle_mult() -> float:

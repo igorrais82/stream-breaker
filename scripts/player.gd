@@ -63,6 +63,11 @@ var destruction_mult := 1.0
 # Множитель взрывчатки (C-4 и РПГ): у Инженера 0.75, у остальных 1.0.
 var explosive_mult := 1.0
 var tool_levels: Dictionary = {}
+# Скины инструментов: {tool_id: skin_id}; особая механика легендарных скинов.
+var tool_skins: Dictionary = {}
+var _legend_mech: Dictionary = {}
+var _legend_hits: Dictionary = {}
+var _legend_fire_cd := 0.0
 # Песочница: свободный полёт сквозь стены (Noclip) и режим «только камера» для просмотра записанного момента.
 var noclip := false
 var camera_only := false
@@ -97,6 +102,7 @@ var _time_since_damage := 0.0
 var _fire_dmg_accum := 0.0
 # --- Новые инструменты: физ-пушка, портальная пушка, глушилка
 var _phys_body: RigidBody3D = null
+var _phys_car: CarVehicle = null        # машина, удерживаемая физ-пушкой (CharacterBody3D, не RigidBody)
 var _phys_dist := PHYSGUN_HOLD_DIST
 var _phys_orig_gravity := 1.0
 var _phys_frozen := false
@@ -237,6 +243,63 @@ func apply_loadout(loadout: Array, streamer: Dictionary = {}, p_levels: Dictiona
 	if w != null:
 		w.c4_radius_mult = tool_power("c4", 0.12) * explosive_mult
 		w.c4_power_mult = (1.0 + 0.1 * float(tool_level("c4") - 1)) * explosive_mult
+	_apply_legend_world()
+
+
+## Надевает скины инструментов: {tool_id: skin_id}. Легендарные скины включают особую механику инструмента.
+func apply_skins(d: Dictionary) -> void:
+	tool_skins = {}
+	_legend_mech = {}
+	for k in d.keys():
+		var tid := str(k)
+		var sid := str(d[k])
+		if not ToolSkins.is_valid(sid) or str(ToolSkins.skin(sid).get("tool", "")) != tid:
+			continue
+		tool_skins[tid] = sid
+		var sd: Dictionary = ToolSkins.skin(sid)
+		if int(sd.get("rarity", 0)) == 3:
+			var mech: Dictionary = sd.get("mech", {})
+			if not mech.is_empty() and str(mech.get("id", "")) != "":
+				_legend_mech[tid] = mech
+	_legend_hits.clear()
+	_legend_fire_cd = 0.0
+	if tool_view != null:
+		tool_view.set_skins(tool_skins)
+	_apply_legend_world()
+
+
+## Механика легендарного скина инструмента ("" — надет обычный/редкий/эпический скин или классика).
+func legend_mech(tool: String) -> String:
+	var m: Dictionary = _legend_mech.get(tool, {})
+	return str(m.get("id", ""))
+
+
+func legend_param(tool: String, key: String, default_val: float = 0.0) -> float:
+	var m: Dictionary = _legend_mech.get(tool, {})
+	if m.is_empty():
+		return default_val
+	var p: Dictionary = m.get("params", {})
+	return float(p.get(key, default_val))
+
+
+## Множитель легендарной механики (1.0, если у инструмента другой скин).
+func legend_mult(tool: String, mech_id: String, key: String = "mult") -> float:
+	if legend_mech(tool) == mech_id:
+		return legend_param(tool, key, 1.0)
+	return 1.0
+
+
+## Передаёт миру параметры легендарных скинов для взрывчатки (C-4, РПГ, граната, молотов).
+func _apply_legend_world() -> void:
+	var w := _get_world()
+	if w == null:
+		return
+	w.legend_c4_mult = legend_mult("c4", "c4", "radius")
+	w.legend_c4_fire = legend_mech("c4") == "c4"
+	w.legend_grenade_mult = legend_mult("grenade", "grenade", "radius")
+	w.legend_grenade_fire = legend_mech("grenade") == "grenade"
+	w.legend_molotov_mult = legend_mult("molotov", "molotov", "radius")
+	w.legend_rpg_fire = legend_mech("rpg") == "rocket"
 
 
 ## Характеристики Строителя из песочницы (ползунки): скорость, прыжок, разрушение, взрывчатка, здоровье.
@@ -321,13 +384,20 @@ func tool_level(id: String) -> int:
 	return clampi(int(tool_levels.get(id, 1)), 1, 3)
 
 
-## Множитель силы инструмента: прокачка (за уровень) × разрушаемость стримера.
+## Множитель силы инструмента: прокачка (за уровень) × разрушаемость стримера × легендарный скин.
 func tool_power(id: String, per_level: float = 0.14) -> float:
-	return (1.0 + per_level * float(tool_level(id) - 1)) * destruction_mult
+	var base := (1.0 + per_level * float(tool_level(id) - 1)) * destruction_mult
+	var mech := legend_mech(id)
+	if mech == "power" or mech == "power_fire":
+		base *= legend_param(id, "mult", 1.0)
+	return base
 
 
 func jet_speed_mult() -> float:
-	return 1.0 + 0.1 * float(tool_level("jetpack") - 1)
+	var m := 1.0 + 0.1 * float(tool_level("jetpack") - 1)
+	if legend_mech("jetpack") == "jet":
+		m *= legend_param("jetpack", "mult", 1.0)
+	return m
 
 
 ## Применяет настройки чувствительности/обзора/доступности из профиля.
@@ -795,6 +865,7 @@ func _physics_process(delta: float) -> void:
 		return
 	_jammer_cd = maxf(0.0, _jammer_cd - delta)
 	_portal_cd = maxf(0.0, _portal_cd - delta)
+	_legend_fire_cd = maxf(0.0, _legend_fire_cd - delta)
 	_update_physgun(delta)
 	_poll_pad_toggles(not noclip)
 	if noclip:
@@ -1328,7 +1399,44 @@ func _grab_phys_body(rb: RigidBody3D, hit: Dictionary) -> void:
 	Events.tool_used.emit("physgun", true)
 
 
+## Захват машины физ-пушкой: CarVehicle — кинематическое тело (CharacterBody3D), поэтому его ведёт
+## собственный режим переноса (phys_grab/phys_set_target/phys_release), а не скорость RigidBody.
+func _grab_phys_car(car: CarVehicle, hit: Dictionary) -> void:
+	_phys_body = null
+	_phys_car = car
+	_phys_frozen = false
+	_phys_plane_valid = false
+	var center: Vector3 = car.global_position + Vector3(0.0, 0.85, 0.0)
+	var point: Vector3 = hit.get("position", center)
+	# Машина длиной ~4.3 м: держим её не ближе 4 м от камеры, чтобы кузов не задевал игрока.
+	_phys_dist = clampf(camera.global_position.distance_to(point), 4.2, PHYSGUN_REACH)
+	var fwd := -camera.global_transform.basis.z.normalized()
+	var target := camera.global_position + fwd * _phys_dist
+	car.phys_grab(target, 11.0 * tool_power("physicsgun", 0.1))
+	if tool_view != null:
+		tool_view.set_phys_beam(center, true, false)
+	_recoil = 0.45
+	_shake = maxf(_shake, 0.2)
+	Sfx.play("equip", -6.0, 0.85, 0.05, 0.06)
+	Events.tool_used.emit("physgun", true)
+
+
 func _release_phys_body(velocity_keep: bool = true) -> void:
+	var car := _phys_car
+	_phys_car = null
+	var grab_boost := legend_mult("physicsgun", "grab")
+	if car != null:
+		if is_instance_valid(car):
+			var throw_v := Vector3.ZERO
+			if velocity_keep and camera != null:
+				throw_v = -camera.global_transform.basis.z.normalized() * 3.2 * grab_boost
+			car.phys_release(throw_v)
+		_phys_frozen = false
+		_phys_body = null
+		_phys_plane_valid = false
+		if tool_view != null:
+			tool_view.set_phys_beam(Vector3.ZERO, false, false)
+		return
 	var rb := _phys_body
 	var was_on_carrier := _phys_plane_valid
 	_phys_body = null
@@ -1342,7 +1450,7 @@ func _release_phys_body(velocity_keep: bool = true) -> void:
 		var rel := Vector3.ZERO if was_frozen else rb.linear_velocity
 		if velocity_keep and camera != null:
 			var fwd := -camera.global_transform.basis.z.normalized()
-			rel = rel * 0.55 + fwd * 3.2
+			rel = (rel * 0.55 + fwd * 3.2) * grab_boost
 		var w := _get_world()
 		if was_on_carrier and w != null and w.is_plane_flying():
 			# Уронили/бросили на борту летящего лайнера: оставляем предмет в системе отсчёта салона.
@@ -1384,6 +1492,14 @@ func _rip_phys_wall(vw, hit: Dictionary) -> void:
 
 
 func _toggle_phys_freeze() -> void:
+	if _phys_car != null:
+		if not is_instance_valid(_phys_car) or not _phys_car.phys_held:
+			return
+		_phys_frozen = _phys_car.phys_toggle_freeze()
+		_shake = maxf(_shake, 0.12)
+		Sfx.play("c4_beep", -10.0, 1.5 if _phys_frozen else 1.0, 0.03, 0.08)
+		Events.tool_used.emit("physgun", true)
+		return
 	if _phys_body == null or not is_instance_valid(_phys_body):
 		return
 	_phys_frozen = not _phys_body.freeze
@@ -1405,7 +1521,10 @@ func _update_physgun(delta: float) -> void:
 	if _phys_body != null and (not is_instance_valid(_phys_body) or not holding_state):
 		_release_phys_body(is_tool and controls_enabled and not dead)
 		return
-	if holding_state and _phys_body == null and _phys_grab_cd <= 0.0:
+	if _phys_car != null and (not is_instance_valid(_phys_car) or not holding_state or not _phys_car.phys_held or _phys_car.broken or _phys_car.driver != null):
+		_release_phys_body(is_tool and controls_enabled and not dead)
+		return
+	if holding_state and _phys_body == null and _phys_car == null and _phys_grab_cd <= 0.0:
 		_phys_grab_cd = 0.12
 		var reach := PHYSGUN_REACH * tool_power("physicsgun", 0.1)
 		var hit := _raycast(reach)
@@ -1413,9 +1532,39 @@ func _update_physgun(delta: float) -> void:
 			var col = hit.get("collider")
 			if col is RigidBody3D and is_instance_valid(col):
 				_grab_phys_body(col as RigidBody3D, hit)
+			elif col is CarVehicle and is_instance_valid(col):
+				var car_hit := col as CarVehicle
+				if car_hit.phys_can_grab():
+					_grab_phys_car(car_hit, hit)
+				else:
+					# Машина с водителем или уже разбитая — захват невозможен, короткий отказ.
+					_phys_grab_cd = 0.3
+					Sfx.play("task_fail", -14.0, 1.4, 0.03, 0.08)
+					Events.tool_used.emit("physgun", false)
 			elif col != null and col.has_meta("voxel_world"):
 				# Статика воксельного мира (стена, пол, крыша): вырываем кусок и берём его лучом.
 				_rip_phys_wall(col.get_meta("voxel_world"), hit)
+	if _phys_car != null:
+		# Машина на луче: ведём её к точке перед камерой; стены не просвечиваем — подтягиваем цель ближе.
+		if not is_instance_valid(_phys_car) or camera == null:
+			return
+		var fwd_c := -camera.global_transform.basis.z.normalized()
+		var target_c := camera.global_position + fwd_c * _phys_dist
+		var space_c := get_world_3d().direct_space_state
+		if space_c != null:
+			var qc := PhysicsRayQueryParameters3D.create(camera.global_position, target_c, 1)
+			qc.exclude = [get_rid()]
+			qc.collide_with_areas = false
+			var wall_c := space_c.intersect_ray(qc)
+			if not wall_c.is_empty():
+				var wpos_c: Vector3 = wall_c.get("position", target_c)
+				var dw_c := camera.global_position.distance_to(wpos_c)
+				target_c = camera.global_position + fwd_c * clampf(dw_c - 1.5, 2.6, _phys_dist)
+		# Не опускаем машину в пол: нижняя точка кузова должна оставаться над поверхностью.
+		_phys_car.phys_set_target(target_c, _phys_frozen)
+		if tv != null:
+			tv.set_phys_beam(_phys_car.global_position + Vector3(0.0, 0.85, 0.0), true, _phys_frozen)
+		return
 	if _phys_body == null or not is_instance_valid(_phys_body):
 		return
 	if camera == null:
@@ -1509,7 +1658,7 @@ func _portal_on_plane(collider: Object, point: Vector3, w: GameWorld) -> bool:
 func _on_portal_shot(idx: int) -> void:
 	if not controls_enabled or dead:
 		return
-	var reach := PORTAL_REACH * tool_power("portal", 0.08)
+	var reach := PORTAL_REACH * tool_power("portal", 0.08) * legend_mult("portal", "portal") * (1.0 if legend_mech("portal") != "portal" else 1.25)
 	var hit := _raycast(reach)
 	if hit.is_empty():
 		Events.tool_used.emit("portal", false)
@@ -1627,7 +1776,7 @@ func _update_portals() -> void:
 		yaw = atan2(-new_look.x, -new_look.z)
 		pitch = clampf(asin(clampf(new_look.y, -1.0, 1.0)), -1.42, 1.42)
 		rotation.y = yaw
-		_portal_cd = 0.45
+		_portal_cd = 0.45 * (0.5 if legend_mech("portal") == "portal" else 1.0)
 		Sfx.play("boost", -4.0, 1.35, 0.05, 0.08)
 		Events.camera_shake.emit(0.22)
 		return
@@ -1660,7 +1809,15 @@ func _on_throw_projectile(kind: String) -> void:
 ## --- Глушилка: чат молчит 10 с, задание доната сбрасывается, лайнер падает; кулдаун 180 с ---
 
 func jammer_cooldown() -> float:
-	return maxf(60.0, JAMMER_COOLDOWN - 20.0 * float(tool_level("jammer") - 1))
+	var cd := maxf(60.0, JAMMER_COOLDOWN - 20.0 * float(tool_level("jammer") - 1))
+	if legend_mech("jammer") == "jammer":
+		cd *= 0.5
+	return cd
+
+
+## Длительность глушения эфира: 10 с, у легендарного скина «Конец эфира» — 20 с.
+func jammer_duration() -> float:
+	return 20.0 if legend_mech("jammer") == "jammer" else 10.0
 
 
 func jammer_cooldown_left() -> float:
@@ -1707,9 +1864,9 @@ func _on_rpg_fire() -> void:
 	var right := camera.global_transform.basis.x.normalized()
 	var up := camera.global_transform.basis.y.normalized()
 	var origin := camera.global_position + fwd * 0.8 + right * 0.16 - up * 0.14
-	var radius := RPG_RADIUS * tool_power("rpg", 0.12) * explosive_mult
+	var radius := RPG_RADIUS * tool_power("rpg", 0.12) * explosive_mult * legend_mult("rpg", "rocket", "radius")
 	var power := RPG_POWER * (0.7 + 0.3 * destruction_mult) * explosive_mult
-	w.fire_rocket(origin, fwd, radius, power)
+	w.fire_rocket(origin, fwd, radius, power, GameWorld.ROCKET_SPEED, legend_mech("rpg") == "rocket")
 	_recoil = 1.15
 	_shake = maxf(_shake, 0.42)
 	Events.tool_used.emit("rpg", true)
@@ -1754,6 +1911,49 @@ func _detonate_all_c4() -> void:
 		_recoil = 0.35
 		_shake = maxf(_shake, 0.22)
 		Events.hitmarker.emit("c4")
+
+
+## Особая механика легендарных скинов при попадании по статической кладке:
+##  shock/zap — ударная волна (доп. воронка вокруг точки удара; у mallet — каждый N-й удар);
+##  blast — разрывные пули (небольшой взрыв вокруг попадания; у ak — каждая N-я пуля);
+##  power_fire — поджиг горючих вокселей у точки попадания (дрель/пила/лазер/терморез).
+func _legend_voxel_extra(tool: String, vw, point: Vector3, normal: Vector3, col: Color, count: int) -> void:
+	var mech := legend_mech(tool)
+	if mech == "" or vw == null:
+		return
+	match mech:
+		"shock", "zap":
+			var every := maxi(1, int(round(legend_param(tool, "every", 1.0))))
+			var n := int(_legend_hits.get(tool, 0)) + 1
+			_legend_hits[tool] = n
+			if every > 1 and posmod(n, every) != 0:
+				return
+			var rad := legend_param(tool, "radius", 0.5)
+			var extra: int = vw.carve_tool_impact(point - normal * 0.18, rad, tool, 0.24, 1.0, 1.0, true, false)
+			var is_zap: bool = mech == "zap"
+			Events.impact_fx.emit(point, normal, "laser" if is_zap else "hammer", Color(0.75, 0.9, 1.0) if is_zap else col, not is_zap)
+			if extra > 0 or count > 0:
+				Events.debris_burst.emit(point, [col, col.darkened(0.22), Color(1.0, 0.92, 0.6)], 9 if is_zap else 6, 4.4 if is_zap else 3.4)
+				_shake = maxf(_shake, 0.28 if is_zap else 0.22)
+				Sfx.play("laser_hit" if is_zap else "hammer_hit", -6.0 if is_zap else -8.0, 1.45 if is_zap else 0.9, 0.06, 0.05)
+		"blast":
+			var every2 := maxi(1, int(round(legend_param(tool, "every", 1.0))))
+			var n2 := int(_legend_hits.get(tool, 0)) + 1
+			_legend_hits[tool] = n2
+			if every2 > 1 and posmod(n2, every2) != 0:
+				return
+			var rad2 := legend_param(tool, "radius", 0.32)
+			var hc: int = vw.carve_tool_impact(point - normal * 0.04, rad2, "rpg", 0.36, 1.0, 1.0, false, false)
+			Events.impact_fx.emit(point, normal, "pistol", Color(1.0, 0.72, 0.3), true)
+			if hc > 0:
+				Events.debris_burst.emit(point, [col, Color(1.0, 0.75, 0.32), col.darkened(0.25)], 7, 4.4)
+				Sfx.play("explosion", -10.0, 1.5, 0.06, 0.05)
+				_shake = maxf(_shake, 0.2)
+		"power_fire":
+			if _legend_fire_cd > 0.0:
+				return
+			_legend_fire_cd = 0.22
+			vw.ignite_rays(point + normal * 0.26, 1.25, 45)
 
 
 func _apply_hit(tool: String, hit: Dictionary) -> bool:
@@ -1922,7 +2122,10 @@ func _apply_hit(tool: String, hit: Dictionary) -> bool:
 				if count > 0:
 					Events.debris_burst.emit(point, [Color(1.0, 0.62, 0.25), Color(0.95, 0.35, 0.12), col], 3, 2.4)
 					Sfx.play("debris", -12.0, 0.9, 0.2, 0.05)
-				vw.ignite_rays(point + normal * 0.28, 1.8 + 0.35 * float(lvl), 55)
+				var fire_rad := 1.8 + 0.35 * float(lvl)
+				if legend_mech("thermite") == "power_fire":
+					fire_rad *= legend_param("thermite", "fire_radius", 1.4)
+				vw.ignite_rays(point + normal * 0.28, fire_rad, 55)
 			"crowbar":
 				# Лом выбивает компактную выбоину: дерево и кирпич поддаются, бетон — хуже.
 				var ctp3 := tool_power("crowbar", 0.12)
@@ -1947,6 +2150,8 @@ func _apply_hit(tool: String, hit: Dictionary) -> bool:
 					if int(vw.last_break_mats.get(VoxelMaterials.Mat.GLASS, 0)) > 0 or mat == VoxelMaterials.Mat.GLASS:
 						Sfx.play("glass", -5.0, 1.2, 0.1, 0.05)
 					Events.hitmarker.emit("ak")
+		# Легендарный скин: особая механика инструмента (ударная волна, разрывные пули, поджог).
+		_legend_voxel_extra(tool, vw, point, normal, col, count)
 		return true
 
 	# --- мебель и реквизит: ломаются ровно так же, как стены (те же радиусы, смещения, сила,
