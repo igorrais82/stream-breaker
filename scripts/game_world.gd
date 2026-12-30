@@ -3950,8 +3950,8 @@ func _build_map_tutorial() -> void:
 	_place_prop(DestructibleProp.make_crate(0.55, 7), -1.95, 0.5, 1.5, 0.2)
 	_place_prop(DestructibleProp.make_lamp(), -0.62, 0.5, -1.6, 0.0)
 	_place_prop(DestructibleProp.make_counter("counter", DestructibleProp.C_TEAL), 2.5, 0.5, -1.67, 0.0)
-	_place_prop(DestructibleProp.make_fridge(), 3.07, 0.5, 0.95, PI * 0.5)
-	_place_prop(DestructibleProp.make_shelf(77), 1.72, 0.5, 1.15, -PI * 0.5)
+	_place_prop(DestructibleProp.make_fridge(), 3.07, 0.5, 0.95, -PI * 0.5)
+	_place_prop(DestructibleProp.make_shelf(77), 1.72, 0.5, 1.15, PI * 0.5)
 
 	# свет в комнатах
 	_add_room_light(-2.5, 2.72, 0.0, 0.95, 5.6)
@@ -4106,7 +4106,7 @@ func _build_map_house2() -> void:
 
 	# уличный реквизит
 	_place_prop(DestructibleProp.make_bench(), -5.7, 0.0, 8.95, PI * 0.5)
-	_place_prop(DestructibleProp.make_mailbox(), 2.35, 0.0, 17.1, 0.0)
+	_place_prop(DestructibleProp.make_mailbox(), 2.35, 0.0, 17.1, PI)
 	_place_prop(DestructibleProp.make_bin(), 7.95, 0.0, 6.05, 0.15)
 	_place_prop(DestructibleProp.make_bin(Color(0.3, 0.36, 0.44)), 8.7, 0.0, 6.1, -0.1)
 	_place_prop(DestructibleProp.make_crate(0.72, 0), 3.05, 0.0, 8.75, 0.2)
@@ -4333,7 +4333,7 @@ func _furnish_house3() -> void:
 		_place_prop(DestructibleProp.make_counter("stove", DestructibleProp.C_TEAL), -5.65, fy, 2.66, PI * 0.5)
 		_place_prop(DestructibleProp.make_table(0.9, 0.6, DestructibleProp.C_WOOD, DestructibleProp.C_YELLOW), -4.82, fy, 0.12, 0.0)
 		_place_prop(DestructibleProp.make_chair(acc_c), -4.82, fy, 0.80, 0.0)
-		_place_prop(DestructibleProp.make_fridge(), -3.92, fy, 3.77, 0.0)
+		_place_prop(DestructibleProp.make_fridge(), -3.92, fy, 3.77, PI)
 		_place_prop(DestructibleProp.make_crate(0.6, 91 + fi), -5.68, fy, 4.12, 0.2)
 		# ---- левая квартира: комната ----
 		_place_prop(DestructibleProp.make_sofa(sofa_c1, DestructibleProp.C_YELLOW), -5.46, fy, -3.25, PI * 0.5)
@@ -4342,7 +4342,7 @@ func _furnish_house3() -> void:
 		_place_prop(DestructibleProp.make_lamp(), -3.78, fy, -1.32, 0.0)
 		# ---- правая квартира: спальня ----
 		_place_prop(DestructibleProp.make_bed(bed_c, DestructibleProp.C_WOOD_DARK), 5.16, fy, 1.92, 0.0)
-		_place_prop(DestructibleProp.make_shelf(31 + fi), 5.79, fy, 0.12, PI * 0.5)
+		_place_prop(DestructibleProp.make_shelf(31 + fi), 5.79, fy, 0.12, -PI * 0.5)
 		_place_prop(DestructibleProp.make_chair(acc_c), 4.55, fy, 4.18, PI)
 		# ---- правая квартира: комната ----
 		_place_prop(DestructibleProp.make_sofa(sofa_c2, DestructibleProp.C_YELLOW), 5.52, fy, -3.25, -PI * 0.5)
@@ -4515,7 +4515,7 @@ func _build_map_manor() -> void:
 	# уличный реквизит
 	_place_prop(DestructibleProp.make_bench(), -4.2, 0.0, 8.0, 0.0)
 	_place_prop(DestructibleProp.make_bench(), 4.2, 0.0, 8.0, 0.0)
-	_place_prop(DestructibleProp.make_mailbox(), 3.1, 0.0, 10.2, 0.0)
+	_place_prop(DestructibleProp.make_mailbox(), 3.1, 0.0, 10.2, PI)
 	_place_prop(DestructibleProp.make_bin(), 12.6, 0.0, 6.4, 0.15)
 	_place_prop(DestructibleProp.make_bin(Color(0.3, 0.36, 0.44)), 12.65, 0.0, 5.7, -0.1)
 	_place_prop(DestructibleProp.make_crate(0.72, 0), 12.2, 0.0, 4.9, 0.2)
@@ -4582,12 +4582,12 @@ func _furnish_manor() -> void:
 	_place_prop(DestructibleProp.make_counter("counter", DestructibleProp.C_WOOD), -1.58, 0.5, 2.95, PI * 0.5)
 	_place_prop(DestructibleProp.make_chair(DestructibleProp.C_TEAL), -2.2, 0.5, 2.9, PI * 0.5)
 	_place_prop(DestructibleProp.make_lamp(), -2.1, 0.5, 0.9, 0.0)
-	_place_prop(DestructibleProp.make_shelf(51), 2.25, 0.5, 3.78, PI * 0.5)
+	_place_prop(DestructibleProp.make_shelf(51), 2.25, 0.5, 3.78, -PI * 0.5)
 	# 2 этаж: торшер в левом переднем углу лобби.
 	_place_prop(DestructibleProp.make_lamp(), -2.15, 3.5, 4.2, 0.0)
 	# 3 этаж: верхняя площадка лобби — стеллаж у правой стены, ящик, торшер.
 	_place_prop(DestructibleProp.make_lamp(), -2.15, 6.5, 4.2, 0.0)
-	_place_prop(DestructibleProp.make_shelf(52), 2.25, 6.5, 2.2, PI * 0.5)
+	_place_prop(DestructibleProp.make_shelf(52), 2.25, 6.5, 2.2, -PI * 0.5)
 	_place_prop(DestructibleProp.make_crate(0.62, 52), 0.55, 6.5, 2.6, 0.2)
 
 	# ---- Освещение: коридоры и лобби ----
@@ -4732,7 +4732,7 @@ func _build_map_office() -> void:
 	# уличный реквизит
 	_place_prop(DestructibleProp.make_bench(), 4.6, 0.0, 5.95, 0.0)
 	_place_prop(DestructibleProp.make_bench(), -4.6, 0.0, 5.95, 0.0)
-	_place_prop(DestructibleProp.make_mailbox(), 2.2, 0.0, 17.45, 0.0)
+	_place_prop(DestructibleProp.make_mailbox(), 2.2, 0.0, 17.45, PI)
 	_place_prop(DestructibleProp.make_bin(), 8.05, 0.0, 5.0, 0.15)
 	_place_prop(DestructibleProp.make_bin(Color(0.3, 0.36, 0.44)), 8.75, 0.0, 5.05, -0.1)
 	_place_prop(DestructibleProp.make_crate(0.72, 13), -8.2, 0.0, 4.6, 0.2)
@@ -4854,7 +4854,7 @@ func _furnish_office() -> void:
 	_place_prop(DestructibleProp.make_table(1.2, 0.55, DestructibleProp.C_WOOD, DestructibleProp.C_PINK), -5.0, f2, 2.9, 0.0)
 	_place_prop(DestructibleProp.make_tv(), -5.0, f2, 4.72, PI)
 	_place_prop(DestructibleProp.make_shelf(88), -6.75, f2, 2.6, PI * 0.5)
-	_place_prop(DestructibleProp.make_fridge(), -6.58, f2, 4.58, 0.0)
+	_place_prop(DestructibleProp.make_fridge(), -6.58, f2, 4.58, PI)
 	_place_prop(DestructibleProp.make_lamp(), -6.65, f2, 1.2, 0.0)
 	# Рабочие места в центре и ящики у лестницы
 	_place_prop(DestructibleProp.make_table(1.5, 0.6, DestructibleProp.C_WOOD, DestructibleProp.C_YELLOW), -2.7, f2, 1.45, 0.0)
@@ -5012,7 +5012,7 @@ func _build_map_warehouse() -> void:
 	_place_prop(DestructibleProp.make_barrel(), -9.6, 0.0, 9.0, 0.0)
 	_place_prop(DestructibleProp.make_crate(0.72, 4), -10.3, 0.0, 8.2, 0.25)
 	_place_prop(DestructibleProp.make_bench(), 2.1, 0.0, 8.7, 0.0)
-	_place_prop(DestructibleProp.make_mailbox(), 2.2, 0.0, 18.2, 0.0)
+	_place_prop(DestructibleProp.make_mailbox(), 2.2, 0.0, 18.2, PI)
 	_place_prop(DestructibleProp.make_barrel(), 10.6, 0.0, -8.2, 0.0)
 	_place_prop(DestructibleProp.make_barrel(), -10.4, 0.0, -8.0, 0.0)
 
@@ -5287,13 +5287,13 @@ func _furnish_factory() -> void:
 	_place_prop(DestructibleProp.make_table(1.5, 0.8, DestructibleProp.C_WOOD, DestructibleProp.C_ORANGE), -5.0, f1, 3.3, 0.0)
 	_place_prop(DestructibleProp.make_chair(DestructibleProp.C_BLUE), -5.45, f1, 2.55, 0.0)
 	_place_prop(DestructibleProp.make_chair(DestructibleProp.C_TEAL), -4.55, f1, 2.55, 0.0)
-	_place_prop(DestructibleProp.make_wardrobe(DestructibleProp.C_METAL_DARK, DestructibleProp.C_METAL), -7.4, f1, 4.95, 0.0)
+	_place_prop(DestructibleProp.make_wardrobe(DestructibleProp.C_METAL_DARK, DestructibleProp.C_METAL), -7.4, f1, 4.95, PI)
 	_place_prop(DestructibleProp.make_crate(0.68, 11), -3.1, f1, 4.7, 0.2)
 	_place_prop(DestructibleProp.make_crate(0.6, 12), -2.5, f1, 4.85, -0.2)
 	_place_prop(DestructibleProp.make_lamp(), -2.5, f1, 1.2, 0.0)
 	# Правая часть передней половины (x 1.8..5.2): станки-«стиралки» и тара; зона лестницы B (x 5.5..7.5) свободна.
-	_place_prop(DestructibleProp.make_washer(), 2.2, f1, 4.9, 0.0)
-	_place_prop(DestructibleProp.make_washer(), 3.0, f1, 4.9, 0.0)
+	_place_prop(DestructibleProp.make_washer(), 2.2, f1, 4.9, PI)
+	_place_prop(DestructibleProp.make_washer(), 3.0, f1, 4.9, PI)
 	_place_prop(DestructibleProp.make_crate(0.72, 13), 4.4, f1, 4.5, 0.15)
 	_place_prop(DestructibleProp.make_crate(0.62, 14), 4.45, f1, 3.7, -0.25)
 	_place_prop(DestructibleProp.make_barrel(), 2.5, f1, 2.7, 0.0)
@@ -5340,7 +5340,7 @@ func _furnish_factory() -> void:
 	_place_prop(DestructibleProp.make_table(1.4, 0.7, DestructibleProp.C_WOOD, DestructibleProp.C_TEAL), -5.1, f2, 1.7, 0.0)
 	_place_prop(DestructibleProp.make_chair(DestructibleProp.C_YELLOW), -5.1, f2, 2.38, PI)
 	_place_prop(DestructibleProp.make_shelf(206), -7.62, f2, 2.0, PI * 0.5)
-	_place_prop(DestructibleProp.make_fridge(), -7.55, f2, 4.7, 0.0)
+	_place_prop(DestructibleProp.make_fridge(), -7.55, f2, 4.7, PI)
 	_place_prop(DestructibleProp.make_crate(0.6, 24), -7.2, f2, 0.95, 0.2)
 	_place_prop(DestructibleProp.make_lamp(), -1.9, f2, 4.95, 0.0)
 	# Кладовая (x 2.0..8.0, z -5.5..-1.5): проход от двери (z -4..-3) свободен.
@@ -5576,13 +5576,13 @@ func _build_tower_sign(z: int = 0) -> void:
 
 func _furnish_tower() -> void:
 	# ================= ЛОББИ (1 ЭТАЖ) =================
-	_place_prop(DestructibleProp.make_sofa(DestructibleProp.C_BLUE, DestructibleProp.C_YELLOW), -4.5, 0.5, 3.85, 0.0)
+	_place_prop(DestructibleProp.make_sofa(DestructibleProp.C_BLUE, DestructibleProp.C_YELLOW), -4.5, 0.5, 3.85, PI)
 	_place_prop(DestructibleProp.make_table(1.15, 0.55, DestructibleProp.C_WOOD, DestructibleProp.C_PINK), -4.5, 0.5, 2.75, 0.0)
 	_place_prop(DestructibleProp.make_shelf(301), -5.7, 0.5, 1.15, PI * 0.5)
 	_place_prop(DestructibleProp.make_lamp(), -5.55, 0.5, 4.1, 0.0)
 	_place_prop(DestructibleProp.make_crate(0.66, 31), -3.0, 0.5, 4.1, 0.2)
 	_place_prop(DestructibleProp.make_counter("counter", DestructibleProp.C_PINK), 2.05, 0.5, 2.15, -PI * 0.5)
-	_place_prop(DestructibleProp.make_shelf(302), 2.05, 0.5, 4.15, 0.0)
+	_place_prop(DestructibleProp.make_shelf(302), 2.05, 0.5, 4.15, PI)
 	_place_prop(DestructibleProp.make_crate(0.58, 32), 1.05, 0.5, 3.6, -0.2)
 	_place_prop(DestructibleProp.make_lamp(), 1.25, 0.5, 1.15, 0.0)
 
@@ -5626,18 +5626,18 @@ func _furnish_tower() -> void:
 			_place_prop(DestructibleProp.make_lamp(), 5.5, fy, -1.65, 0.0)
 		# ---- лаунж (x -6.0..3.0, z 1.0..4.5), проходы у лифта и лестницы свободны ----
 		if fi % 2 == 0:
-			_place_prop(DestructibleProp.make_sofa(DestructibleProp.C_PINK if fi % 4 == 0 else DestructibleProp.C_BLUE, DestructibleProp.C_YELLOW), -4.45, fy, 3.85, 0.0)
+			_place_prop(DestructibleProp.make_sofa(DestructibleProp.C_PINK if fi % 4 == 0 else DestructibleProp.C_BLUE, DestructibleProp.C_YELLOW), -4.45, fy, 3.85, PI)
 			_place_prop(DestructibleProp.make_table(1.15, 0.55, DestructibleProp.C_WOOD, DestructibleProp.C_TEAL), -4.45, fy, 2.75, 0.0)
 			_place_prop(DestructibleProp.make_crate(0.62, seed_base + 7), -2.5, fy, 3.95, 0.2)
 		else:
 			_place_prop(DestructibleProp.make_table(1.4, 0.7, DestructibleProp.C_WOOD, DestructibleProp.C_PINK), -4.5, fy, 3.4, 0.0)
-			_place_prop(DestructibleProp.make_chair(DestructibleProp.C_TEAL), -5.1, fy, 4.2, -PI * 0.5)
-			_place_prop(DestructibleProp.make_chair(DestructibleProp.C_YELLOW), -3.9, fy, 4.2, PI * 0.5)
+			_place_prop(DestructibleProp.make_chair(DestructibleProp.C_TEAL), -5.1, fy, 4.2, PI)
+			_place_prop(DestructibleProp.make_chair(DestructibleProp.C_YELLOW), -3.9, fy, 4.2, PI)
 			_place_prop(DestructibleProp.make_shelf(seed_base + 8), -5.68, fy, 1.9, PI * 0.5)
 		_place_prop(DestructibleProp.make_lamp(), -2.15, fy, 1.35, 0.0)
 		if fi == 9:
 			# пентхаус: диван у панорамного окна, столик и лампа в правом углу лаунжа
-			_place_prop(DestructibleProp.make_sofa(DestructibleProp.C_RED, DestructibleProp.C_YELLOW), 1.7, fy, 3.85, 0.0)
+			_place_prop(DestructibleProp.make_sofa(DestructibleProp.C_RED, DestructibleProp.C_YELLOW), 1.7, fy, 3.85, PI)
 			_place_prop(DestructibleProp.make_table(0.9, 0.5, DestructibleProp.C_WOOD, DestructibleProp.C_PINK), 1.7, fy, 2.75, 0.0)
 			_place_prop(DestructibleProp.make_lamp(), 2.4, fy, 1.35, 0.0)
 		else:

@@ -2188,6 +2188,12 @@ func _damage_cluster(rb: RigidBody3D, world_point: Vector3, dir: Vector3, energy
 	var crumb_cap := energy * 0.5
 	var crumb_r := clampf(0.14 + 0.05 * sqrt(energy), 0.16, 0.48)
 	var crumbs: Array = []
+	var nearest := _cluster_nearest_cell(cl, local_point)
+	# Точка дальше ~0.75 клетки от центра любого вокселя — это полость укрупнённого
+	# коллайдера: сдвигаем её в ближайший воксель, чтобы и крошка, и плоскость трещины
+	# резали реальную геометрию, а не пустоту.
+	if nearest != Vector3.INF and local_point.distance_to(nearest) > CELL * 0.75:
+		local_point = nearest
 	for c_key in cl.keys():
 		var c: Vector3i = c_key
 		var d := cell_center_local(c).distance_to(local_point)
@@ -2256,9 +2262,24 @@ func _damage_cluster(rb: RigidBody3D, world_point: Vector3, dir: Vector3, energy
 ## Учитывает смещение и поворот тела относительно момента отрыва (cluster_origin).
 func _cluster_grid_point(rb: RigidBody3D, world_point: Vector3) -> Vector3:
 	var origin_cell: Vector3 = rb.get_meta("cluster_origin", Vector3.ZERO)
-	var local_p := to_local(world_point)
-	var body_local := rb.transform.affine_inverse() * local_p
+	# Через global_transform: кластер может быть ребёнком не только VoxelWorld, но и
+	# debris_world_root (например, на «Боинге»), тогда rb.transform в другой системе координат.
+	var body_local := rb.global_transform.affine_inverse() * world_point
 	return body_local + origin_cell * CELL
+
+
+## Ближайший к точке (в клеточных координатах) реальный воксель кластера; Vector3.INF, если пусто.
+func _cluster_nearest_cell(cl: Dictionary, point: Vector3) -> Vector3:
+	var best := Vector3.INF
+	var best_d := 1.0e30
+	for c_key in cl.keys():
+		var c: Vector3i = c_key
+		var cc := cell_center_local(c)
+		var d := cc.distance_squared_to(point)
+		if d < best_d:
+			best_d = d
+			best = cc
+	return best
 
 
 ## Фронт трещины: выбивает воксели в полосе вокруг плоскости (нормаль ~ направление удара),
@@ -2398,6 +2419,11 @@ func hit_dynamic_cluster(rb: RigidBody3D, world_point: Vector3, normal: Vector3,
 		radius = 0.14
 	elif tool != "hammer":
 		radius = 0.12
+	# Луч попал в укрупнённый коллайдер (бокс/AABB) в пустоте — целимся в ближайший воксель,
+	# а не в воздух мимо модели: иначе инструмент откалывал 0–2 вокселя.
+	var nearest := _cluster_nearest_cell(cl, center_local)
+	if nearest != Vector3.INF and center_local.distance_to(nearest) > CELL * 0.75:
+		center_local = nearest
 	var removed: Array = []
 	var mats := {}
 	var sum_local := Vector3.ZERO

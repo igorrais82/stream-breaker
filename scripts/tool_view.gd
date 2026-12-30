@@ -514,6 +514,10 @@ func _build_pistol() -> void:
 	v.put(-1, 0, -2, ToolVox.STEEL)
 	v.put(0, 0, -2, ToolVox.STEEL)
 	v.put(-1, -1, -2, ToolVox.STEEL_DARK)
+	v.put(0, -1, -2, ToolVox.STEEL_DARK)
+	# Связка рамки, спусковой скобы и рукояти: без неё между рамкой и рукоятью
+	# оставался сквозной зазор в воксель (рукоять визуально «отрывалась» от пистолета).
+	v.box(-2, 1, -1, 0, 0, 4, ToolVox.PLASTIC)
 	# Рукоять с наклоном назад.
 	for r in range(0, 8):
 		var gy: int = -1 - r
@@ -525,6 +529,9 @@ func _build_pistol() -> void:
 		if r >= 1:
 			v.put(-1, gy, gz + 3, ToolVox.RUBBER)
 			v.put(0, gy, gz + 3, ToolVox.RUBBER)
+			# Задняя стенка рукояти на всю ширину — без ступенчатых просветов.
+			v.put(-2, gy, gz + 3, ToolVox.RUBBER)
+			v.put(1, gy, gz + 3, ToolVox.RUBBER)
 	v.box(-2, 1, -9, -9, 7, 9, ToolVox.STEEL_DARK)
 	v.put(-1, -10, 8, ToolVox.STEEL)
 	v.put(0, -10, 8, ToolVox.STEEL)
